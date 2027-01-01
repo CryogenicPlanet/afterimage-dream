@@ -66,6 +66,7 @@ const GRADING_FILES: &[&str] = &[
     "native/gpui/src/render/frame.wgsl",
     "native/gpui/src/render/film.wgsl",
     "native/gpui/src/render/optics.wgsl",
+    "native/gpui/src/render/anamorphic.wgsl",
     "native/gpui/src/render/flux.wgsl",
     "native/gpui/src/render/haze.wgsl",
 ];

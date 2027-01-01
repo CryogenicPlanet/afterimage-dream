@@ -405,9 +405,13 @@ impl<'a> Still<'a> {
             rule,
         })
     }
-    pub fn quality(mut self, quality: crate::graphics::Preset, raw: bool) -> Self {
+    pub fn quality(mut self, quality: crate::graphics::Preset) -> Self {
         self.graphics = quality.graphics();
+        self
+    }
+    pub fn look(mut self, raw: bool, anamorphic: bool) -> Self {
         self.graphics.raw_picture = raw;
+        self.graphics.anamorphic = anamorphic;
         self
     }
     fn renderer(&self, res: &Resources, size: [u32; 2]) -> Result<Renderer> {
@@ -415,7 +419,7 @@ impl<'a> Still<'a> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let mut r = Renderer::with_quality(res, &instance, None, w, h, self.graphics.quality_args())?;
-        r.raw = self.graphics.raw_picture;
+        self.graphics.apply_look(&mut r);
         Ok(r)
     }
     /// Reproduce the delay until the live rule landed. Occupancy and

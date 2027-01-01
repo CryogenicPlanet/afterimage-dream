@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{Div, FontWeight, rgba};
 
-const ROW_COUNT: usize = 8;
+const ROW_COUNT: usize = 9;
 const ROW_PRESET: usize = 0;
 const ROW_SCALE: usize = 1;
 const ROW_REFLECTIONS: usize = 2;
@@ -16,7 +16,8 @@ const ROW_SHADOWS: usize = 3;
 const ROW_FRAME_TIME: usize = 4;
 const ROW_MOTION: usize = 5;
 const ROW_FINISH: usize = 6;
-const ROW_RESET: usize = 7;
+const ROW_LENS: usize = 7;
+const ROW_RESET: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Menu {
@@ -121,6 +122,26 @@ impl Host {
         cx.notify();
     }
 
+    /// The lens in use. The Architect can fit one to a dream, whatever the setting says.
+    fn anamorphic(&self) -> bool {
+        let chosen = self.graphics.anamorphic;
+        self.game
+            .as_ref()
+            .map_or(chosen, |g| g.mood.environment.lens.glass(chosen) > 0.)
+    }
+
+    /// The player has the last word on the lens, also over the Architect.
+    fn fit_lens(&mut self, anamorphic: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let fitted = (self.game.as_mut())
+            .and_then(|g| g.mood.environment.lens.anamorphic.take())
+            .is_some();
+        self.update_graphics(window, cx, |g| g.anamorphic = anamorphic);
+        // The setting may be the same as before, and a paused scene only draws on a change.
+        if let Some(display) = self.display.as_mut().filter(|_| fitted) {
+            display.set_graphics(self.graphics);
+        }
+    }
+
     pub(super) fn graphics_key(
         &mut self,
         e: &KeyDownEvent,
@@ -215,6 +236,7 @@ impl Host {
                     ROW_FINISH => self.update_graphics(window, cx, |g| {
                         g.raw_picture = delta > 0;
                     }),
+                    ROW_LENS => self.fit_lens(delta > 0, window, cx),
                     _ => {}
                 }
             }
@@ -245,6 +267,7 @@ impl Host {
                 ROW_FINISH => self.update_graphics(window, cx, |g| {
                     g.raw_picture = !g.raw_picture;
                 }),
+                ROW_LENS => self.fit_lens(!self.anamorphic(), window, cx),
                 ROW_RESET => self.update_graphics(window, cx, |g| {
                     *g = Graphics::default();
                 }),
@@ -504,10 +527,26 @@ impl Host {
                 ),
             );
         }
+        let fitted = self.anamorphic();
+        let mut lens = line(ROW_LENS, "Lens");
+        for (i, (label, on)) in [("Spherical", false), ("Anamorphic", true)]
+            .into_iter()
+            .enumerate()
+        {
+            lens = lens.child(option(("gfx-lens", i), label, fitted == on).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |s, _, w, cx| {
+                    cx.stop_propagation();
+                    s.graphics_menu.row = ROW_LENS;
+                    s.fit_lens(on, w, cx);
+                }),
+            ));
+        }
         // Two empty columns keep both choices under the first two levels.
         let meter = meter.child(div().flex_1()).child(div().flex_1());
         let motion = motion.child(div().flex_1()).child(div().flex_1());
         let finish = finish.child(div().flex_1()).child(div().flex_1());
+        let lens = lens.child(div().flex_1()).child(div().flex_1());
 
         let reset = div()
             .id("gfx-reset")
@@ -540,6 +579,7 @@ impl Host {
             ROW_FRAME_TIME => "Frame rate and render size in the corner during play.",
             ROW_MOTION => "Reduced keeps the view level when you walk, land and breathe.",
             ROW_FINISH => "Night colours, bloom and colour fringes over the plain picture.",
+            ROW_LENS => "Anamorphic is cinema glass: a sharp middle, soft sides and oval lights.",
             _ => "Puts every setting back to High.",
         };
         let content = div()
@@ -559,6 +599,7 @@ impl Host {
             .child(meter)
             .child(motion)
             .child(finish)
+            .child(lens)
             .child(reset)
             .child(
                 div()

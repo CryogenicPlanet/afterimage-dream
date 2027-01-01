@@ -152,6 +152,7 @@ pub enum ArtStyle {
     Noir = 6,
     Gilded = 7,
     Neon = 8,
+    Sodium = 9,
 }
 
 /// Print response belongs to the current dream. UI and accessibility text
@@ -167,6 +168,9 @@ pub struct Lens {
     pub bloom: f32,
     pub contrast: f32,
     pub grain: f32,
+    /// Anamorphic cinema glass, see render/anamorphic.wgsl. None leaves the choice to
+    /// the player's graphics settings, and 0 takes it off in this dream.
+    pub anamorphic: Option<f32>,
 }
 impl Default for Lens {
     fn default() -> Self {
@@ -177,10 +181,15 @@ impl Default for Lens {
             bloom: 1.,
             contrast: 1.,
             grain: 1.,
+            anamorphic: None,
         }
     }
 }
 impl Lens {
+    /// How much anamorphic glass the view has, given what the player has chosen.
+    pub fn glass(&self, chosen: bool) -> f32 {
+        self.anamorphic.unwrap_or(f32::from(u8::from(chosen)))
+    }
     pub fn validate(&self) -> Result<(), &'static str> {
         if ![
             self.prism,
@@ -188,6 +197,7 @@ impl Lens {
             self.bloom,
             self.grain,
             self.contrast,
+            self.anamorphic.unwrap_or(0.),
         ]
         .iter()
         .all(|v| (0. ..=3.).contains(v))
@@ -968,6 +978,7 @@ Vary existing lots with outsideEach("building",({x,z},i)=>({lift:9+7*Math.sin(x*
 Invent outdoor forms with landmark("name",x,z,scale,[parts],{yaw:0,lift:0,spin:0,bob:0}). Same local parts as craft. Up to 6 designs and 80 placements. Use a fresh name, reusing it replaces ALL copies. Stay outside deck and tracks, within 102m of origin. Scale 0.1–24, yaw degrees, lift 0–60 metres above terrain/water, spin ±180 degrees/sec, bob 0–12 metres. Example: landmark("Halo",0,-56,10,[hoop("light#ff8646",[0,1.5,0],1.3,.056)],{lift:7,bob:2}). Copy with echoLandmark(name,x,z,scale,options). Use craft indoors.
 For "that one" use aimedLandmark.name and its 1-based index. adjustLandmark(name,{x,z,scale,lift,yaw,spin,bob,color},index) patches supplied keys, color RGB or null for original finishes. eraseLandmark(name,index) removes just one. Omit index for all copies, clearLandmarks() removes every design. reshapeLandmark(name,parts=>[...parts,oval("light",[0,2,0],[.2,.2,.2])],index,"New name") changes geometry in place. Return an array of local parts. Give a unique fourth argument when reshaping one of several copies. Omit both final arguments to reshape all.
 shower("petals",{color:0xffe8cf,wind:[1,0],density:.8,scale:1,speed:1,lightning:0}) sets real outdoor weather. Choose snow, rain, petals, ash, embers (rise), stars. Options are optional. Wind [x,z] in metres/sec ±20. Density 0–2, scale .2–5, speed -3 to 3 (zero freezes, negative reverses), lightning 0–2. storm({density:1.6,wind:[7,-4]}) brings rain, clouds, wind gusts and lightning together. clearWeather(). Use roam("outside") too if asked to stand in it. Guests seek shelter from heavy weather. Decorative embers do not ignite fuel.
-Change the art style of this whole dream with lens({style:"ink"}). Available styles: natural, afterglow, stained_glass, cyanotype, ink, gouache, noir, gilded, neon. Keep the same people and geometry. "natural" removes stylization.
+Change the art style of this whole dream with lens({style:"ink"}). Available styles: natural, afterglow, stained_glass, cyanotype, ink, gouache, noir, gilded, neon, sodium (the dark amber film print of The Batman). Keep the same people and geometry. "natural" removes stylization.
+lens("anamorphic") films the dream through detuned anamorphic cinema glass: crisp in the middle, soft curved sides, tall oval lights with split colours, horizontal flares and grain. It works over every art style and never changes the grade. For the whole look of The Batman use lens({style:"sodium",anamorphic:1}). lens("spherical") takes it off. lens({anamorphic:1.5}) sets how strong it is, and null leaves it to the player.
 lens("spectral") brings out prismatic glints, lens("clear") turns them off, lens("dream") restores its optics while preserving the current art style, lens("reset") restores this dream’s authored look or lens({prism:1.5,stars:2,bloom:1.1,contrast:1,grain:.8}) patches individual strengths 0 to 3. prism controls chromatic aberration and dispersion, stars control diffraction, bloom controls halation.
 sky({daylight:0,aurora:1,moon:7,tint:0x98ffcc}) patches w.environment.sky. daylight 0–1, moon size 0–18, stars 0–6, haze 0–4 (default 1; values 1.8–4 fill indoor rooms with thick swirling volumetric smoke/fog as well as outdoor mist), ridges 0–2.5 (0 flat), range_yaw ±360, aurora 0–3, clouds 0–1, drift ±30°/sec. Set horizon and zenith RGB for a unique gradient (null resets). planet(azimuth,elevation,size,color,rings=false) adds a disk with size 0.25–28, up to 5. clearPlanets(). Sky and planet azimuth in degrees is 0 north (-Z), 90 east, elevation 0–90. resetEnvironment() restores the visit's original landscape and sky. Indoor objects and the playable deck stay separate. Combine immediate edits in ONE call. On a tool error, read it and retry the complete corrected body up to twice. Only a successful result commits changes."#;

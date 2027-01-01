@@ -332,6 +332,8 @@ pub struct Pipelines {
     pub post: ReadyPipeline,
     pub post_hdr: ReadyPipeline,
     pub ultra_rcas: ReadyPipeline,
+    /// The passes of anamorphic.wgsl, in order of appearance in `Glass::expose`.
+    pub anamorphic: [ReadyPipeline; 8],
     warmup: WarmupQueue,
 }
 
@@ -498,6 +500,8 @@ const GRADING_SOURCE: &str = concat!(
     include_str!("film.wgsl"),
     "\n",
     include_str!("optics.wgsl"),
+    "\n",
+    include_str!("anamorphic.wgsl"),
     "\n",
     include_str!("flux.wgsl"),
     "\n",
@@ -666,6 +670,14 @@ impl SharedResources {
                 | "imprint"
                 | "diffraction"
                 | "starPixel"
+                | "alfa_spark"
+                | "alfa_streak"
+                | "alfa_reduce"
+                | "alfa_veil"
+                | "alfa_stray"
+                | "alfa_prefilter"
+                | "alfa_gather"
+                | "alfa_compose"
         );
         let finish = matches!(spec.fs, "film" | "ultra_rcas");
         let prepassed = matches!(
@@ -754,7 +766,16 @@ impl SharedResources {
                 STRIDE
             } else if matches!(
                 spec.fs,
-                "wide" | "diffuse_glow" | "diffuse_halo" | "diffraction" | "starPixel"
+                "wide"
+                    | "diffuse_glow"
+                    | "diffuse_halo"
+                    | "diffraction"
+                    | "starPixel"
+                    | "alfa_spark"
+                    | "alfa_streak"
+                    | "alfa_reduce"
+                    | "alfa_veil"
+                    | "alfa_stray"
             ) {
                 self.hdr_rgb
             } else {
@@ -1133,7 +1154,15 @@ const FLAME_ALPHA: usize = 74;
 const SCORCH_ALPHA: usize = 75;
 const FIRE_SMOKE_ALPHA: usize = 76;
 const SURFACE_FIRE_ALPHA: usize = 77;
-const RENDER_SPEC_COUNT: usize = 78;
+const ALFA_SPARK: usize = 78;
+const ALFA_STREAK: usize = 79;
+const ALFA_REDUCE: usize = 80;
+const ALFA_VEIL: usize = 81;
+const ALFA_STRAY: usize = 82;
+const ALFA_PREFILTER: usize = 83;
+const ALFA_GATHER: usize = 84;
+const ALFA_COMPOSE: usize = 85;
+const RENDER_SPEC_COUNT: usize = 86;
 
 fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize, PipeSpec, bool)> {
     let world_spec = |vs, fs, bindings, vertices, blend, writes, lamps, core| PipeSpec {
@@ -1612,6 +1641,46 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
             alpha_spec("surfaceFirePixel", false, true),
             false,
         ),
+        (
+            ALFA_SPARK,
+            grading_spec("screen", "alfa_spark", BindingKind::Film, None),
+            false,
+        ),
+        (
+            ALFA_STREAK,
+            grading_spec("screen", "alfa_streak", BindingKind::Film, None),
+            false,
+        ),
+        (
+            ALFA_REDUCE,
+            grading_spec("screen", "alfa_reduce", BindingKind::Film, None),
+            false,
+        ),
+        (
+            ALFA_VEIL,
+            grading_spec("screen", "alfa_veil", BindingKind::Film, None),
+            false,
+        ),
+        (
+            ALFA_STRAY,
+            grading_spec("screen", "alfa_stray", BindingKind::Film, None),
+            false,
+        ),
+        (
+            ALFA_PREFILTER,
+            grading_spec("screen", "alfa_prefilter", BindingKind::Film, None),
+            false,
+        ),
+        (
+            ALFA_GATHER,
+            grading_spec("screen", "alfa_gather", BindingKind::Film, None),
+            false,
+        ),
+        (
+            ALFA_COMPOSE,
+            grading_spec("screen", "alfa_compose", BindingKind::Film, None),
+            false,
+        ),
     ]
 }
 
@@ -1746,7 +1815,7 @@ impl Pipelines {
             d,
             "Negative",
             &[
-                meter_hdr, sampler, uniform, meter_cam, volume, film_depth, light, sampled,
+                meter_hdr, sampler, meter_cam, meter_cam, volume, film_depth, light, sampled,
                 sampled, sampled, sampled, sampled, sampled,
             ],
         );
@@ -2180,6 +2249,16 @@ impl Pipelines {
             post: take_ready(POST),
             post_hdr: take_ready(POST_HDR),
             ultra_rcas: take_ready(ULTRA_RCAS),
+            anamorphic: [
+                take_ready(ALFA_SPARK),
+                take_ready(ALFA_STREAK),
+                take_ready(ALFA_REDUCE),
+                take_ready(ALFA_VEIL),
+                take_ready(ALFA_STRAY),
+                take_ready(ALFA_PREFILTER),
+                take_ready(ALFA_GATHER),
+                take_ready(ALFA_COMPOSE),
+            ],
             warmup: WarmupQueue {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 jobs: Mutex::new(Some(warmup_jobs)),

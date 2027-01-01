@@ -98,6 +98,22 @@ Both builds one after the other on the same M1 Pro, `2263 × 1414` before scalin
 
 High misses its 33 ms target. `stage` went from 16.9 to 31.4 ms and the new `settle` pass takes 2.9 ms; the other passes barely moved. No single part explains it: leaving out the town saves 5 ms, all glass and other blended surfaces 5, hair 4, the room's solid surfaces 4, and people's bodies nothing. Coarser meshes for people save 2 ms at most, so the way back is cheaper shading below Ultra.
 
+### Anamorphic lens
+
+Off by default, and then it allocates nothing and runs no pass. The ballroom on High on the M1 Pro, `2263 × 1414` before scaling, medians of four to six rotating runs:
+
+| Build | Median / p95 | GPU span |
+| --- | ---: | ---: |
+| Before | 64.4 / 68.3 ms | 59.7 ms |
+| Lens off | 64.5 / 68.5 ms | 59.7 ms |
+| Lens on | 67.4 / 70.8 ms | 62.6 ms |
+
+The passes overlap, so the times of `alfa_*` in a profile do not add up. Measured from the end of one pass to the end of the next, `alfa_gather` takes 1.7 ms, `alfa_compose` 1.5 and `film` 0.8 more than before, and 0.8 comes back from `stars`, which the lens does not need.
+
+Fewer taps in small ovals would halve the gather, but string lights then break into dots.
+
+On the M4 Max the ballroom on Ultra, `2263 × 1414`, went from 21.9 to 23.1 ms, and from 21.9 to 21.5 with the lens off. Three runs each, with no other copy of the game running but a load of 11 to 15, which is why all three are well above the 17.0 ms in the table above. Still to do: the same on a quiet Mac.
+
 ## Apple M4 Max — Ultra Graphics Mode (December 30, 2026)
 
 Measured on Apple M4 Max (40-core Metal 4 GPU, 48 GiB unified memory) after syncing `0087128`, banking the smooth/grain `crystal_air_at()` split, and adding **`Preset::Ultra` / `Quality::Ultra`**.

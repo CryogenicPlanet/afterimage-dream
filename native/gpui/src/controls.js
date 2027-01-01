@@ -481,12 +481,14 @@ function lens(update) {
   if(update==="clear")update={prism:0,stars:0,bloom:.28,grain:0,contrast:.7}
   if(update==="spectral")update={prism:2,stars:1.75,bloom:1.23,contrast:1.43,grain:1.1}
   if(update==="dream"){
-    const style=w.environment.lens.style
+    const {style,anamorphic}=w.environment.lens
     resetLens()
-    w.environment.lens.style=style
+    Object.assign(w.environment.lens,{style,anamorphic})
     return
   }
   if(update==="reset")return resetLens()
+  if(update==="anamorphic")update={anamorphic:1}
+  if(update==="spherical")update={anamorphic:0}
   patchScene(w.environment.lens,update,[])
 }
 function sky(update){ patchScene(w.environment.sky,update,["tint","horizon","zenith"]) }

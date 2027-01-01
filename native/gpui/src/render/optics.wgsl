@@ -20,8 +20,9 @@ fn lightMass(c:vec4f)->f32 {
 // The rim of the picture bends inwards, which also leaves room for the colours to
 // spread. The middle keeps its own pixels, so it stays as sharp as it was drawn.
 fn lens_warp(uv:vec2f)->vec2f {
-    if settings.optics.x<=0. {return uv;}
-    let o=uv-.5;
+    var o=uv-.5;
+    if alfa()>0. {o=alfa_barrel(o);}
+    if settings.optics.x<=0. {return select(uv,vec2f(.5)+o,alfa()>0.);}
     let r=length(o*vec2f(camera.screen.x/max(1.,camera.screen.y),1.));
     let bend=smoothstep(.22,1.05,r);
     return vec2f(.5)+o*(1.-.004*min(settings.optics.x,4.)*bend*bend);

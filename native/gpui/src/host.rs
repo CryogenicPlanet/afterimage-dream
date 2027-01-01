@@ -1077,6 +1077,40 @@ fn smoke_test(handle: gpui::WindowHandle<Host>, cx: &mut App) -> Result<()> {
         "Meter obscured the graphics dialog"
     );
     save(cx, "graphics-custom")?;
+    // The lens shows at once behind the menu, and the player overrules a dream's own.
+    let drawn = handle.read(cx)?.display.as_ref().unwrap().frames;
+    for k in ["down", "down", "down", "space"] {
+        key(cx, k)?;
+    }
+    redraw(cx)?;
+    ensure!(
+        handle.read(cx)?.graphics.anamorphic
+            && handle.read(cx)?.display.as_ref().unwrap().frames > drawn,
+        "The Lens row did not change the picture"
+    );
+    save(cx, "graphics-lens")?;
+    handle.update(cx, |s, _, _| {
+        s.graphics.anamorphic = false;
+        s.game.as_mut().unwrap().mood.environment.lens.anamorphic = Some(1.);
+    })?;
+    redraw(cx)?;
+    let drawn = handle.read(cx)?.display.as_ref().unwrap().frames;
+    key(cx, "left")?;
+    redraw(cx)?;
+    let lens = handle
+        .read(cx)?
+        .game
+        .as_ref()
+        .unwrap()
+        .mood
+        .environment
+        .lens;
+    ensure!(
+        lens.anamorphic.is_none()
+            && !handle.read(cx)?.graphics.anamorphic
+            && handle.read(cx)?.display.as_ref().unwrap().frames > drawn,
+        "The player could not take off the lens of a dream"
+    );
     key(cx, "2")?;
     redraw(cx)?;
     ensure!(

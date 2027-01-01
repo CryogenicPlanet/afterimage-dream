@@ -212,6 +212,53 @@ fn standalone(s: &str, depth: Depth) -> Option<(String, usize)> {
     Some((code.into(), weight))
 }
 
+/// Puts anamorphic glass in front of the dream, or takes it off. The film it is named
+/// after has a print of its own as well.
+fn glass_request(s: &str) -> Option<&'static str> {
+    const ON: [&str; 7] = [
+        "turn on ",
+        "switch on ",
+        "switch to ",
+        "use ",
+        "add ",
+        "give me ",
+        "make it ",
+    ];
+    const OFF: [&str; 7] = [
+        "turn off ",
+        "switch off ",
+        "take off ",
+        "remove ",
+        "disable ",
+        "clear ",
+        "no ",
+    ];
+    let after = |verbs: &[&str]| verbs.iter().find_map(|v| s.strip_prefix(v));
+    let (on, named, lens) = match (after(&ON), after(&OFF)) {
+        (Some(lens), _) => (true, true, lens),
+        (_, Some(lens)) => (false, true, lens),
+        _ => (!s.ends_with(" off"), false, s.trim_end_matches(" off")),
+    };
+    let lens = ["the ", "an ", "a "]
+        .into_iter()
+        .find_map(|article| lens.strip_prefix(article))
+        .unwrap_or(lens);
+    let (glass, what) = lens.split_once(' ').unwrap_or((lens, ""));
+    if !matches!(what, "" | "lens" | "lenses" | "glass" | "look" | "optics") {
+        return None;
+    }
+    Some(match (glass, on) {
+        ("anamorphic", true) => "lens('anamorphic')",
+        ("anamorphic", false) => "lens('spherical')",
+        ("spherical", true) if !what.is_empty() => "lens('spherical')",
+        // Without more words, a verb asks for the man himself.
+        ("batman", true) if what.is_empty() && named => return None,
+        ("batman", true) => "lens({style:'sodium',anamorphic:1})",
+        ("batman", false) => "lens({style:'natural',anamorphic:0})",
+        _ => return None,
+    })
+}
+
 // Straightforward faults and repairs are immediate. Unfamiliar conditions,
 // negation and compound requests still go to the Architect intact.
 fn film_request(s: &str) -> Option<&'static str> {
@@ -1057,7 +1104,9 @@ impl Game {
                 });
             if new.lens != prev.lens {
                 facts.private(
-                    if new.lens.prism > prev.lens.prism {
+                    if new.lens.glass(false) > prev.lens.glass(false) {
+                        "The edges of the room go soft and the lamps grow tall."
+                    } else if new.lens.prism > prev.lens.prism {
                         "Lights split into bands of colour."
                     } else if new.lens.prism < prev.lens.prism {
                         "The colours come back into focus."
@@ -1736,6 +1785,9 @@ impl Game {
         }
         if let Some(torn) = hem_request(s) {
             return Some((format!("hem({torn})"), 0));
+        }
+        if let Some(rule) = glass_request(s) {
+            return Some((rule.into(), 0));
         }
         if let Some(rule) = film_request(s) {
             return Some((rule.into(), 0));

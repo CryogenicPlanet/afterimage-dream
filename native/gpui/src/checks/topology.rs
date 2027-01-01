@@ -373,6 +373,51 @@ fn changing_lenses_is_a_private_reversible_edit_in_the_room() {
 }
 
 #[test]
+fn anamorphic_glass_goes_on_and_off_by_name_over_any_look() {
+    let mut g = scene(SEED);
+    let base = g.mood.environment.lens;
+    assert_eq!(base.anamorphic, None);
+    assert_eq!((base.glass(false), base.glass(true)), (0., 1.));
+    use crate::environment::ArtStyle::{Ink, Natural, Sodium};
+    for (on, style) in [
+        ("anamorphic", Natural),
+        ("Anamorphic lens", Natural),
+        ("use the anamorphic lens", Natural),
+        ("batman look", Sodium),
+        ("The Batman", Sodium),
+    ] {
+        g.quick_effect(on).expect(on).unwrap();
+        let worn = g.mood.environment.lens;
+        assert_eq!((worn.anamorphic, worn.style), (Some(1.), style), "{on}");
+        g.quick_effect("undo").unwrap().unwrap();
+        assert_eq!(g.mood.environment.lens, base, "{on}");
+    }
+    // The dream can refuse the glass a player has chosen in the menu.
+    g.quick_effect("turn off anamorphic").unwrap().unwrap();
+    assert_eq!(g.mood.environment.lens.glass(true), 0.);
+    // Glass and art style are separate, and restoring the optics takes neither.
+    edit(&mut g, "lens({style:\"ink\",prism:2});lens(\"anamorphic\")");
+    edit(&mut g, "lens(\"dream\")");
+    let both = g.mood.environment.lens;
+    assert_eq!(both.style, Ink);
+    assert_eq!(both.anamorphic, Some(1.));
+    edit(&mut g, "lens(\"spherical\")");
+    assert_eq!(g.mood.environment.lens.anamorphic, Some(0.));
+    edit(&mut g, "lens({anamorphic:null})");
+    assert_eq!(g.mood.environment.lens.anamorphic, None);
+    assert!(g.rule("lens({anamorphic:4})", 0).is_err());
+    for other in [
+        "a glass of wine",
+        "give me batman",
+        "remove the glass",
+        "make it rain",
+    ] {
+        let _ = g.quick_effect(other);
+        assert_eq!(g.mood.environment.lens.anamorphic, None, "{other}");
+    }
+}
+
+#[test]
 fn skinned_visitors_keep_their_footing_while_the_player_climbs() {
     let mut g = scene(SEED);
     edit(&mut g, "strata({width:5,guests:18,radius:7})");

@@ -3,7 +3,8 @@
 @group(0) @binding(0) var hdr:texture_2d<f32>;
 @group(0) @binding(1) var bilinear:sampler;
 // `finish.x` is the night grade, 0 or 1. Without the finish `optics` is 0 as well,
-// and the picture is only exposed and printed.
+// and the picture is only exposed and printed. The rest of `finish` belongs to
+// anamorphic.wgsl: how much of that glass there is, and its flares.
 struct Print { exposure: vec4f, optics: vec4f, stock: vec4f, finish: vec4f }
 @group(0) @binding(2) var<uniform> settings:Print;
 @group(0) @binding(9) var spikes:texture_2d<f32>;
@@ -92,7 +93,8 @@ fn meter(@builtin(local_invocation_id) lid:vec3u, @builtin(local_invocation_inde
             let o=uv-.5;
             let weight=exp2(-5.*dot(o,o));
             let p=clamp(vec2i(uv*size),vec2i(0),last);
-            let c=textureLoad(hdr,p,0).rgb;
+            let held=textureLoad(hdr,p,0);
+            let c=held.rgb;
             let y=luma(c);
             let hi=select(1.5,mix(1.5,12.,camera.air.x),camera.air.x>0.);
             total+=vec2f(log2(clamp(y,.004,hi)),1.)*weight;
@@ -103,7 +105,8 @@ fn meter(@builtin(local_invocation_id) lid:vec3u, @builtin(local_invocation_inde
             let warmth=.5*(hue.r-hue.g)-.38*(hue.b-hue.g);
             tint+=vec2f(warmth,1.)*weight*exp2(-5.*off*off)*smoothstep(.004,.06,y);
             let middle=exp2(-420.*dot(o,o));
-            near+=vec2f(lens.x*textureLoad(surfaces,p,0)+lens.y,1.)*middle;
+            let closeness=lens.x*textureLoad(surfaces,p,0)+lens.y;
+            near+=vec2f(closeness,1.)*select(middle,alfa_subject(o,closeness,held.a),alfa()>0.);
         }
     }
     meter_total[idx]=total;
@@ -730,8 +733,26 @@ fn inked(style:u32,light:vec3f)->vec3f {
         case 7u: {return l*mix(vec3f(1.45,.82,.24),vec3f(.03,.66,.62),cool);}
         case 8u: {return l*mix(vec3f(1.60,.03,.66),vec3f(.03,.95,1.40),cool);}
         case 5u: {return mix(vec3f(l),light,.80);}
+        case 9u: {return mix(light,l*mix(vec3f(1.35,.72,.26),vec3f(.30,.62,.84),cool),.6);}
         default: {return light;}
     }
+}
+// A city lit by street lamps, recorded out to film and printed without bleach. Blacks stay
+// open and a little dirty, colour gives way to silver, and white turns to cream.
+fn sodium(x:vec3f,face:f32)->vec3f {
+    // Underexposed and never printed up, except where the power is out.
+    let lit=1.-.6*smoothstep(4.6,6.4,-textureLoad(metered,vec2i(0),0).x);
+    let keyed=x*pow(clamp(luma(x),.003,.55)/.55,mix(.20,.08,face)*lit);
+    let y=luma(keyed);
+    let low=1.-smoothstep(.0,.16,y);
+    let high=smoothstep(.18,.85,y);
+    let silver=mix(vec3f(y),keyed,mix(.82,.92,high));
+    let dye=mix(mix(vec3f(1.055,1.,.80),vec3f(1.05,.995,.93),low),vec3f(1.035,.995,.86),high);
+    var toned=silver*dye/luma(dye);
+    // This print has no violet. A night sky goes to slate.
+    toned+=vec3f(-.05,.5,-.4)*max(0.,min(toned.r,toned.b)-toned.g);
+    let dirt=vec3f(.0031,.0027,.0019);
+    return toned*(1.-dirt)+dirt;
 }
 fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32,world:vec3f)->vec3f {
     let y=clamp(luma(x),0.,1.);
@@ -826,6 +847,7 @@ fn dream_print(style:u32,x:vec3f,contrast:f32,local:vec3f,p:vec2f,face:f32,world
             let neon=mix(vec3f(.02,.94,1.5),vec3f(1.65,.025,.45),smoothstep(-.055,.084,x.r-x.b));
             return mix(night,neon*(y+.15*v),.52-.27*white)+.21*sat;
         }
+        case 9u: {return sodium(x,face);}
         default: {return x;}
     }
 }
@@ -915,7 +937,8 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         uv-=o*(edge*edge*.125+crossing*.046)+twist;
     }
     let center=textureSampleLevel(hdr,bilinear,uv,0.);
-    let c=center.rgb;
+    var c=center.rgb;
+    if alfa()>0. {c=alfa_resample(uv);}
     var image=c;
     // A head holds back .3 of its alpha, and up to 1 as it nears the viewer.
     let hold=1.-center.a;
@@ -948,7 +971,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     if need_coc {
         // The Ultra camera already moves over a real pupil between exposures.
         soft=circle_of_confusion(uv,image,exposure.z+.35,select(.0135,.0040,settings.stock.w>.5),52u);
-    }else if reading.z>0. {
+    }else if reading.z>0. && alfa()<=0. {
         // An eye at a wide aperture. It shows up close, and not across a room.
         let near=1.15/reading.z+.12;
         soft=circle_of_confusion(uv,image,near,min(.017,.0088/near),26u);
@@ -964,7 +987,8 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     image=mix(soft.rgb,(pair+half_way.y*down).rgb,.75*blurred);
     // room_air is traced at half resolution; upsample with depth-aware
     // cross-bilateral weights so silhouettes stay free of AO halos and haze bleed.
-    let atmosphere=clear_edges(uv);
+    var atmosphere=clear_edges(uv);
+    if alfa()>0. {atmosphere=alfa_air(uv,atmosphere);}
     // Jimenez colored multi-bounce contact AO with emissive protection:
     // keep chandeliers and bright highlights un-darkened while letting
     // velvet, wood, marble and skin crevices bounce warm surface pigment.
@@ -1005,6 +1029,9 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     let glow=textureSampleLevel(glow_blur,bilinear,uv,0.).rgb;
     let bloom=textureSampleLevel(halo,bilinear,uv,0.).rgb;
     var x=emulsion(image,uv,glow,bloom,o,radial,edge,c,d,face,lens,saturate(blurred));
+    if alfa()>0. {x*=alfa_shade(o);}
+    // Without its bleach the silver holds more of the light that comes back from behind it.
+    if style==9u {x+=(glow*vec3f(.46,.115,.022)+bloom*vec3f(.34,.11,.03))*(1.-.8*face);}
     if need_flux {
         x=refraction(x,uv,world_p,glow,bloom,face);
     }
@@ -1084,6 +1111,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         let salt=noise(v.clip.xy)-.5;
         x+=salt*.016*exposure.w*(.11+sqrt(max(0.,luma(x))));
     }
+    if alfa()>0. {x=alfa_grain(x,v.clip.xy);}
     if exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
     return vec4f(x,1.);
 }
@@ -1149,6 +1177,7 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
             -scatter(u32(v.clip.y)+u32(v.clip.x)*8192u+u32(t)*6841u);
         x+=salt*.0045*settings.exposure.w*(.04+sqrt(max(0.,luma(x))));
     }
+    if alfa()>0. {x=alfa_grain(x,v.clip.xy);}
     if settings.exposure.x>.5 {x=pow(max(x,vec3f(0.)),vec3f(1./2.2));}
     return vec4f(x,1.);
 }

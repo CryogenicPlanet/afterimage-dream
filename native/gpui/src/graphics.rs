@@ -104,6 +104,7 @@ impl Preset {
                 show_frame_time: false,
                 steady_camera: false,
                 raw_picture: false,
+                anamorphic: false,
             },
             Self::Balanced => Graphics {
                 render_scale_percent: 75,
@@ -112,6 +113,7 @@ impl Preset {
                 show_frame_time: false,
                 steady_camera: false,
                 raw_picture: false,
+                anamorphic: false,
             },
             Self::High => Graphics {
                 render_scale_percent: 100,
@@ -120,6 +122,7 @@ impl Preset {
                 show_frame_time: false,
                 steady_camera: false,
                 raw_picture: false,
+                anamorphic: false,
             },
             Self::Ultra => Graphics {
                 render_scale_percent: 100,
@@ -128,6 +131,7 @@ impl Preset {
                 show_frame_time: false,
                 steady_camera: false,
                 raw_picture: false,
+                anamorphic: false,
             },
         }
     }
@@ -166,6 +170,9 @@ pub struct Graphics {
     /// The picture without its finish: no night grade, bloom, colour fringes or grain.
     #[serde(default)]
     pub raw_picture: bool,
+    /// Anamorphic cinema glass, with either finish.
+    #[serde(default)]
+    pub anamorphic: bool,
 }
 
 impl Default for Graphics {
@@ -214,6 +221,7 @@ impl Graphics {
             show_frame_time: self.show_frame_time,
             steady_camera: self.steady_camera,
             raw_picture: self.raw_picture,
+            anamorphic: self.anamorphic,
             ..preset.graphics()
         };
     }
@@ -302,6 +310,12 @@ impl Graphics {
             (w * factor).round().max(2.) as u32,
             (h * factor).round().max(2.) as u32,
         ]
+    }
+
+    /// The finish and the lens, which the renderer reads anew on every frame.
+    pub fn apply_look(self, renderer: &mut crate::render::Renderer) {
+        renderer.raw = self.raw_picture;
+        renderer.anamorphic = self.anamorphic;
     }
 
     /// Apply renderer-side reflection and shadow quality levels.
@@ -909,10 +923,12 @@ mod tests {
         with_hud.show_frame_time = true;
         with_hud.steady_camera = true;
         with_hud.raw_picture = true;
+        with_hud.anamorphic = true;
         assert_eq!(with_hud.preset(), Some(Preset::Balanced));
         with_hud.apply_preset(Preset::Performance);
         assert_eq!(with_hud.preset(), Some(Preset::Performance));
-        assert!(with_hud.show_frame_time && with_hud.steady_camera && with_hud.raw_picture);
+        assert!(with_hud.show_frame_time && with_hud.steady_camera);
+        assert!(with_hud.raw_picture && with_hud.anamorphic);
 
         // Tweaking a quality knob switches profile label to Custom.
         with_hud.shadows = Quality::High;
@@ -1016,6 +1032,7 @@ mod tests {
             show_frame_time: true,
             steady_camera: true,
             raw_picture: true,
+            anamorphic: true,
         };
         store.save(custom).unwrap();
         assert!(path.is_file());

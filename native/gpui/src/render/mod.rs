@@ -1,6 +1,7 @@
 //! Portable wgpu renderer. A live surface and offscreen capture use exactly
 //! the same passes. Only image presentation and QA perform CPU readback.
 mod afterimage;
+mod anamorphic;
 mod crevice;
 mod diffraction;
 mod faces;
@@ -1497,6 +1498,9 @@ struct Targets {
     halo_blur: gpu::TextureView,
     ultra: bool,
     ultra_film: Option<(gpu::TextureView, gpu::BindGroup)>,
+    /// What the film sees besides the picture: bindings 6 to 12 of `post`.
+    spill: [gpu::TextureView; 7],
+    cinema: Option<anamorphic::Glass>,
     capture: Option<Capture>,
 }
 fn reflection_size(w: u32, h: u32, reflections: u8) -> (u32, u32) {
@@ -1611,6 +1615,41 @@ fn air_group(
         3,
     )
 }
+/// What every pass between the scene and the print is bound to.
+struct Negatives<'a> {
+    device: &'a gpu::Device,
+    layout: &'a gpu::BindGroupLayout,
+    sampler: &'a gpu::Sampler,
+    exposure: &'a gpu::Buffer,
+    frame: &'a gpu::Buffer,
+    field: &'a gpu::TextureView,
+    depth: &'a gpu::TextureView,
+}
+impl Negatives<'_> {
+    /// `source` is what the pass reads as `hdr`. The others are bindings 6 to 12.
+    fn group(&self, source: &gpu::TextureView, others: [&gpu::TextureView; 7]) -> gpu::BindGroup {
+        let [a, b, c, stars, glow, read, air_z] = others;
+        group(
+            self.device,
+            self.layout,
+            &[
+                TV(source),
+                S(self.sampler),
+                self.exposure.as_entire_binding(),
+                self.frame.as_entire_binding(),
+                TV(self.field),
+                TV(self.depth),
+                TV(a),
+                TV(b),
+                TV(c),
+                TV(stars),
+                TV(glow),
+                TV(read),
+                TV(air_z),
+            ],
+        )
+    }
+}
 impl Targets {
     fn new(
         d: &gpu::Device,
@@ -1714,34 +1753,14 @@ impl Targets {
         )
         .create_view(&Default::default());
         let field = field.create_view(&Default::default());
-        let lens = |slot: usize,
-                    source: &gpu::TextureView,
-                    a: &gpu::TextureView,
-                    b: &gpu::TextureView,
-                    c: &gpu::TextureView,
-                    stars: &gpu::TextureView,
-                    glow: &gpu::TextureView,
-                    read: &gpu::TextureView,
-                    air_z: &gpu::TextureView| {
-            group(
-                d,
-                &p.film,
-                &[
-                    TV(source),
-                    S(&sampler),
-                    exposure.as_entire_binding(),
-                    frames[slot].as_entire_binding(),
-                    TV(&field),
-                    TV(&depth),
-                    TV(a),
-                    TV(b),
-                    TV(c),
-                    TV(stars),
-                    TV(glow),
-                    TV(read),
-                    TV(air_z),
-                ],
-            )
+        let film = Negatives {
+            device: d,
+            layout: &p.film,
+            sampler: &sampler,
+            exposure,
+            frame: &frames[STAGE],
+            field: &field,
+            depth: &depth,
         };
         let reading = target(
             d,
@@ -1772,31 +1791,11 @@ impl Targets {
                 frames[STAGE].as_entire_binding(),
             ],
         );
-        let optical = [
-            lens(STAGE, &hdr, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback, &fallback),
-            lens(
-                STAGE,
-                &diffusion[0],
-                &hdr,
-                &hdr,
-                &hdr,
-                &hdr,
-                &hdr,
-                &fallback,
-                &fallback,
-            ),
-        ];
-        let optical_halo = lens(
-            STAGE,
-            &diffusion[1],
-            &hdr,
-            &hdr,
-            &hdr,
-            &hdr,
-            &hdr,
-            &fallback,
-            &fallback,
-        );
+        // Only the later passes look at more than one picture.
+        let alone =
+            |source| film.group(source, [&hdr, &hdr, &hdr, &hdr, &hdr, &fallback, &fallback]);
+        let optical = [alone(&hdr), alone(&diffusion[0])];
+        let optical_halo = alone(&diffusion[1]);
         let air = std::array::from_fn(|pass| {
             air_group(
                 d,
@@ -1810,9 +1809,13 @@ impl Targets {
                 },
             )
         });
-        let post = lens(
-            STAGE,
-            &hdr,
+        // Reuse `fresh` as the Ultra tonemap -> RCAS intermediate; `fresh` is
+        // only read by `settle` and unused for the remainder of the frame.
+        let ultra_film = ultra.then(|| {
+            let bg = alone(&fresh);
+            (fresh.clone(), bg)
+        });
+        let spill = [
             &diffusion[0],
             &halo_blur,
             &diffusion[2],
@@ -1820,13 +1823,9 @@ impl Targets {
             &glow_blur,
             &reading,
             &air_depth,
-        );
-        // Reuse `fresh` as the Ultra tonemap -> RCAS intermediate; `fresh` is
-        // only read by `settle` and unused for the remainder of the frame.
-        let ultra_film = ultra.then(|| {
-            let bg = lens(STAGE, &fresh, &hdr, &hdr, &hdr, &hdr, &hdr, &fallback, &fallback);
-            (fresh.clone(), bg)
-        });
+        ]
+        .map(Clone::clone);
+        let post = film.group(&hdr, spill.each_ref());
         Self {
             w,
             h,
@@ -1865,6 +1864,8 @@ impl Targets {
             halo_blur,
             ultra,
             ultra_film,
+            spill,
+            cinema: None,
             capture: None,
         }
     }
@@ -2189,6 +2190,8 @@ pub struct Renderer {
     aperture_subframe: bool,
     /// Leave out the finish: night grade, bloom, colour fringes and grain.
     pub raw: bool,
+    /// Anamorphic glass, unless the dream itself asks for another lens.
+    pub anamorphic: bool,
     // The display drops ticks it cannot afford. Captures replay them all.
     live: bool,
     water: Option<fluid::Fluid>,
@@ -2825,6 +2828,7 @@ impl Renderer {
             shadows,
             aperture_subframe: false,
             raw: false,
+            anamorphic: false,
             live: false,
             water: None,
             probe: None,
@@ -3347,7 +3351,14 @@ impl Renderer {
             v.tension,
         );
         let prism = (lens.prism * loose).min(4.5);
-        let stars = lens.stars;
+        // A photograph looks through the lens of the camera in the room.
+        let glass = if v.lens_focus > 0. {
+            0.
+        } else {
+            v.environment.lens.glass(self.anamorphic)
+        };
+        // Its flare takes the place of the stars that a spherical iris draws.
+        let stars = if glass > 0. { 0. } else { lens.stars };
         // People leave traces of light behind once the dream is strained.
         let strained = ((v.tension - 0.5) * 0.9).max(v.transition).clamp(0., 1.);
         let unreal = strained.max(lens.prism).min(1.);
@@ -3356,7 +3367,7 @@ impl Renderer {
         let reading = step.fresh.max(1. - (-2.6 * elapsed).exp());
         // Nobody focuses on one thing while running.
         let pace = step.travelled / elapsed.max(1e-3);
-        let focus = if self.reflections >= 2 && v.lens_focus <= 0. {
+        let focus = if (self.reflections >= 2 || glass > 0.) && v.lens_focus <= 0. {
             1. - ((pace - 2.4) / 1.4).clamp(0., 1.)
         } else {
             0.
@@ -3585,8 +3596,8 @@ impl Renderer {
                 },
                 if self.aperture_subframe { 1. } else { 0. },
                 if self.raw { 0. } else { 1. },
-                0.,
-                0.,
+                glass,
+                glass * if self.raw { 1. } else { 0.5 + 0.5 * lens.stars },
                 0.,
             ]),
         );
@@ -5058,6 +5069,29 @@ impl Renderer {
             r.set_bind_group(0, bg, &[]);
             r.draw(0..3, 0..1);
         }
+        let post = if glass > 0. {
+            if t.cinema.is_none() {
+                let film = Negatives {
+                    device: &self.device,
+                    layout: &self.pipelines.film,
+                    sampler: &t.clamp_linear,
+                    exposure: &self.exposure,
+                    frame: &self.frame[STAGE],
+                    field: &self.lighting.fields[0],
+                    depth: &t.depth,
+                };
+                t.cinema = Some(anamorphic::Glass::new(&film, t));
+            }
+            let cinema = t.cinema.as_ref().expect("just fitted");
+            cinema.expose(&mut cmd, &self.pipelines.anamorphic, &mut times);
+            &cinema.film
+        } else {
+            // A photograph only borrows the camera for a moment.
+            if v.lens_focus <= 0. {
+                t.cinema = None;
+            }
+            &t.post
+        };
         if let Some((ref ultra_view, ref rcas_bg)) = t.ultra_film {
             {
                 let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -5067,7 +5101,7 @@ impl Renderer {
                     ..Default::default()
                 });
                 r.set_pipeline(&self.pipelines.post_hdr);
-                r.set_bind_group(0, &t.post, &[]);
+                r.set_bind_group(0, post, &[]);
                 r.draw(0..3, 0..1);
             }
             {
@@ -5089,7 +5123,7 @@ impl Renderer {
                 ..Default::default()
             });
             r.set_pipeline(&self.pipelines.post);
-            r.set_bind_group(0, &t.post, &[]);
+            r.set_bind_group(0, post, &[]);
             r.draw(0..3, 0..1);
         }
         if read {

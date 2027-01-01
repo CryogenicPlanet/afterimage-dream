@@ -12,6 +12,7 @@
       "town": 0.0, "clearing": 8.5, "canopy": 1.0, "forest": 0.56, "river": 13, "water": 0.63, "height": 0.7,
       "ground": 3492443, "leaves": 15042694, "lake": 1461875
     },
-    "sky": {"tint": 14090239, "moon": 3.4, "elevation": 20, "aurora": 0.77, "ridges": 0.78}
+    "sky": {"tint": 14090239, "moon": 3.4, "elevation": 20, "aurora": 0.77, "ridges": 0.78},
+    "lens": {"style": "sodium", "anamorphic": 1, "prism": 0.6}
   }
 }
