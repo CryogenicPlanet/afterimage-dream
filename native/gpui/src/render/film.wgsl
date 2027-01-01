@@ -845,6 +845,54 @@ fn slipped(style:u32,x:vec3f,uv:vec2f,o:vec2f,here:f32,d:vec2f)->vec3f {
     let cool=select(select(vec3f(.02,.62,.58),vec3f(.55,.74,1.),style==6u),vec3f(.0,.30,1.10),style==3u);
     return x+saturate(a)*warm*.55*sqrt(one/(one+.35))+saturate(b)*cool*.55*sqrt(two/(two+.35));
 }
+fn smoke_wisp(w:vec3f,t:f32)->f32 {
+    let p=w*.56+vec3f(t*.16,-t*.11,t*.12);
+    let warp=vec3f(
+        sin(p.y*1.9+p.z*1.3+t*.21)+cos(p.z*2.1-p.x*1.1),
+        sin(p.z*1.7-p.x*1.4-t*.17)+cos(p.x*1.8+p.y*1.2),
+        sin(p.x*1.6+p.y*1.5+t*.19)+cos(p.y*2.0-p.z*1.1))*.68;
+    let q=p+warp;
+    let a=.5+.5*sin(q.x*1.55+cos(q.z*1.45+q.y*1.1));
+    let b=.5+.5*sin(q.y*2.7-q.x*2.1+sin(q.z*2.3-t*.26));
+    let c=.5+.5*cos(q.z*4.4+q.x*3.5+q.y*2.9+t*.34);
+    return smoothstep(.22,.84,a*.48+b*.34+c*.18);
+}
+fn room_smoke_veil(eye:vec3f,hit_p:vec3f,smoke:f32,frag_xy:vec2f)->vec4f {
+    let ray=hit_p-eye;
+    let raw_dist=length(ray);
+    let dist=min(raw_dist,26.);
+    if dist<.15 {return vec4f(0.,0.,0.,1.);}
+    let dir=ray/max(1e-6,raw_dist);
+    let steps=select(10u,16u,is_ultra());
+    let step_len=dist/f32(steps);
+    let seed=noise(frag_xy);
+    let size=vec3f(textureDimensions(field));
+    let ruler=1./(size*FIELD_CELL);
+    let floor_y=eye.y-1.63;
+    let ambient=mix(vec3f(.013,.015,.022),vec3f(.026,.024,.026),camera.weather.x)
+        *(1.+1.5*camera.air.x);
+    var scat=vec3f(0.);
+    var tr=1.;
+    for(var j=0u;j<steps;j++) {
+        let s_t=(f32(j)+seed)*step_len;
+        let pos=eye+dir*s_t;
+        let loc=(pos-FIELD_CORNER)*ruler;
+        let edge_lo=min(loc.x,min(loc.y,loc.z));
+        let edge_hi=min(1.-loc.x,min(1.-loc.y,1.-loc.z));
+        let in_box=smoothstep(0.,.06,edge_lo)*smoothstep(0.,.06,edge_hi);
+        let density=textureSampleLevel(field,bilinear,clamp(loc,vec3f(0.),vec3f(1.)),0.);
+        let e=(density.rgb/max(vec3f(.092),1.-density.rgb))*(1.-density.a*.72)*in_box;
+        let wisp=smoke_wisp(pos,camera.eye_time.w);
+        let rel_y=pos.y-floor_y;
+        let layer=mix(.38,1.35,smoothstep(.15,2.4,rel_y))*(1.-.18*smoothstep(6.2,9.5,rel_y));
+        let sigma=smoke*(.014+.21*wisp*wisp)*layer;
+        let step_tr=exp(-sigma*step_len);
+        let lit=e*(.32*camera.weather.x)+ambient*(.45+1.15*wisp);
+        scat+=tr*lit*(1.-step_tr);
+        tr*=step_tr;
+    }
+    return vec4f(scat,tr);
+}
 fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     let exposure=settings.exposure;
     let ultra=is_ultra();
@@ -885,10 +933,11 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
     }
     let need_flux=camera.flux.x>.0 && exposure.z<=0.;
     let need_coc=exposure.z>0.;
+    let room_smoke=saturate((camera.air.y-1.05)/2.95);
     var world_p=vec3f(0.);
     let band=crystal_gain();
     let style=u32(settings.stock.x);
-    if band>0. || need_flux || style>0u {
+    if band>0. || need_flux || style>0u || room_smoke>0. {
         world_p=point(uv);
     }
     if style==2u || style==4u || style==5u {
@@ -949,6 +998,10 @@ fn film_core(v:Vertex,ultra_split:bool)->vec4f{
         }
     }
     image+=air;
+    if room_smoke>.001 {
+        let veil=room_smoke_veil(camera.eye_time.xyz,world_p,room_smoke,v.clip.xy);
+        image=image*veil.a+veil.rgb;
+    }
     let glow=textureSampleLevel(glow_blur,bilinear,uv,0.).rgb;
     let bloom=textureSampleLevel(halo,bilinear,uv,0.).rgb;
     var x=emulsion(image,uv,glow,bloom,o,radial,edge,c,d,face,lens,saturate(blurred));

@@ -396,20 +396,31 @@ impl Game {
             .asleep
             .remove(&parent)
             .ok_or_else(|| anyhow::anyhow!("Missing parent dream"))?;
+        let outcome = self.r.outcome;
         let collected = self.remembered();
         let mut dives = std::mem::take(&mut self.dives);
         let who = dives.path.pop().unwrap();
+        let host = NAMES[who];
         if kicked {
             dives.returning = Returns::default();
         } else {
             if collected {
-                dives.returning.bring_back(NAMES[who], dives.depth() + 1);
+                dives.returning.bring_back(host, dives.depth() + 1);
             }
             if dives.path.is_empty() {
                 dives.secured.merge(&std::mem::take(&mut dives.returning));
             }
         }
-        self.record("Threshold", &format!("Waking from {}’s dream", NAMES[who]));
+        let threshold_note = if kicked && outcome == 3 {
+            format!("{host}’s dream timed out")
+        } else if kicked && outcome == 2 {
+            format!("Caught in {host}’s dream")
+        } else if kicked {
+            format!("{host}’s dream collapsed")
+        } else {
+            format!("Waking from {host}’s dream")
+        };
+        self.record("Threshold", &threshold_note);
         self.transfer(&mut incoming, true);
         // Only the observations made by the player travel back. A resident’s
         // dialogue, attention, equipment and pending changes stay in their world.
@@ -421,15 +432,48 @@ impl Game {
             .set
             .memory
             .map_or("the hotel", |w| w.room.title.as_str());
-        let cause = if kicked { "The memory broke. " } else { "" };
         let note = if count > 0 {
             "   ·   New evidence in Notes"
         } else {
             ""
         };
-        let line = format!("{cause}Back in {destination}{note}");
+        let (headline, detail_tail, alarm) = if kicked && outcome == 3 {
+            let tail = if collected {
+                "   ·   Wake with R before 00:00 to keep dive credit"
+            } else {
+                "   ·   Dream clock reached 00:00"
+            };
+            (
+                format!("{host}’s dream ran out of time"),
+                tail,
+                Some(format!("{host}’s dream timed out")),
+            )
+        } else if kicked && outcome == 2 {
+            let tail = if collected {
+                "   ·   Caught before waking cleanly"
+            } else {
+                "   ·   Caught by pursuers"
+            };
+            (
+                format!("{host}’s subconscious forced you awake"),
+                tail,
+                Some(format!("Caught in {host}’s dream")),
+            )
+        } else if kicked {
+            (
+                format!("{host}’s dream collapsed"),
+                "",
+                Some(format!("{host}’s dream collapsed")),
+            )
+        } else {
+            (format!("Woke from {host}’s dream"), "", None)
+        };
+        let line = format!("{headline}\nBack in {destination}{note}{detail_tail}");
         self.record("Arrival", &line);
-        self.say(line, 4.);
+        self.say(line, if kicked { 7.5 } else { 5. });
+        if let Some(reason) = alarm {
+            self.alarm = Some((self.ui_time() + 7.5, reason));
+        }
         Ok(())
     }
 

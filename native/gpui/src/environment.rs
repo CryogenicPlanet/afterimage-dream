@@ -883,6 +883,27 @@ impl Environment {
             });
         }
         if s.haze != old.haze {
+            if changes.is_empty()
+                && s.moon == old.moon
+                && s.azimuth == old.azimuth
+                && s.elevation == old.elevation
+                && s.clouds == old.clouds
+                && s.drift == old.drift
+                && s.horizon == old.horizon
+                && s.zenith == old.zenith
+                && s.range_yaw == old.range_yaw
+                && s.stars == old.stars
+                && s.tint == old.tint
+                && s.ridges == old.ridges
+            {
+                if s.haze > old.haze && s.haze >= 2.2 {
+                    return "Thick smoke and haze drift through the room.".into();
+                } else if s.haze > old.haze && s.haze > 1.05 {
+                    return "Haze drifts through the room.".into();
+                } else if s.haze < old.haze && old.haze >= 2.2 {
+                    return "The smoke clears from the room.".into();
+                }
+            }
             changes.push(if s.haze > old.haze {
                 "mist rolls in"
             } else {
@@ -949,4 +970,4 @@ For "that one" use aimedLandmark.name and its 1-based index. adjustLandmark(name
 shower("petals",{color:0xffe8cf,wind:[1,0],density:.8,scale:1,speed:1,lightning:0}) sets real outdoor weather. Choose snow, rain, petals, ash, embers (rise), stars. Options are optional. Wind [x,z] in metres/sec ±20. Density 0–2, scale .2–5, speed -3 to 3 (zero freezes, negative reverses), lightning 0–2. storm({density:1.6,wind:[7,-4]}) brings rain, clouds, wind gusts and lightning together. clearWeather(). Use roam("outside") too if asked to stand in it. Guests seek shelter from heavy weather. Decorative embers do not ignite fuel.
 Change the art style of this whole dream with lens({style:"ink"}). Available styles: natural, afterglow, stained_glass, cyanotype, ink, gouache, noir, gilded, neon. Keep the same people and geometry. "natural" removes stylization.
 lens("spectral") brings out prismatic glints, lens("clear") turns them off, lens("dream") restores its optics while preserving the current art style, lens("reset") restores this dream’s authored look or lens({prism:1.5,stars:2,bloom:1.1,contrast:1,grain:.8}) patches individual strengths 0 to 3. prism controls chromatic aberration and dispersion, stars control diffraction, bloom controls halation.
-sky({daylight:0,aurora:1,moon:7,tint:0x98ffcc}) patches w.environment.sky. daylight 0–1, moon size 0–18, stars 0–6, haze 0–4, ridges 0–2.5 (0 flat), range_yaw ±360, aurora 0–3, clouds 0–1, drift ±30°/sec. Set horizon and zenith RGB for a unique gradient (null resets). planet(azimuth,elevation,size,color,rings=false) adds a disk with size 0.25–28, up to 5. clearPlanets(). Sky and planet azimuth in degrees is 0 north (-Z), 90 east, elevation 0–90. resetEnvironment() restores the visit's original landscape and sky. Indoor objects and the playable deck stay separate. Combine immediate edits in ONE call. On a tool error, read it and retry the complete corrected body up to twice. Only a successful result commits changes."#;
+sky({daylight:0,aurora:1,moon:7,tint:0x98ffcc}) patches w.environment.sky. daylight 0–1, moon size 0–18, stars 0–6, haze 0–4 (default 1; values 1.8–4 fill indoor rooms with thick swirling volumetric smoke/fog as well as outdoor mist), ridges 0–2.5 (0 flat), range_yaw ±360, aurora 0–3, clouds 0–1, drift ±30°/sec. Set horizon and zenith RGB for a unique gradient (null resets). planet(azimuth,elevation,size,color,rings=false) adds a disk with size 0.25–28, up to 5. clearPlanets(). Sky and planet azimuth in degrees is 0 north (-Z), 90 east, elevation 0–90. resetEnvironment() restores the visit's original landscape and sky. Indoor objects and the playable deck stay separate. Combine immediate edits in ONE call. On a tool error, read it and retry the complete corrected body up to twice. Only a successful result commits changes."#;

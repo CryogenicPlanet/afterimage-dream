@@ -1900,6 +1900,44 @@ impl Game {
             "fog" | "make it foggy" | "bring in the fog" | "mist" => {
                 ("sky({haze:3.2,clouds:0.85})", 2)
             }
+            "make the room smokey"
+            | "make the room smoky"
+            | "make this room smokey"
+            | "make this room smoky"
+            | "make it smokey"
+            | "make it smoky"
+            | "fill the room with smoke"
+            | "fill this room with smoke"
+            | "smoke in the room"
+            | "smokey room"
+            | "smoky room"
+            | "make the room foggy"
+            | "make this room foggy"
+            | "fill the room with fog"
+            | "fill the room with mist"
+            | "foggy room"
+            | "make the room hazy"
+            | "hazy room"
+            | "heavy smoke"
+            | "thick smoke"
+            | "add smoke"
+            | "more smoke"
+            | "smoke"
+            | "smokey"
+            | "smoky" => ("sky({haze:3.5})", 1),
+            "light smoke" | "a little smoke" | "slightly smokey" | "slightly smoky" => {
+                ("sky({haze:2.3})", 1)
+            }
+            "clear the smoke"
+            | "clear smoke"
+            | "remove the smoke"
+            | "no smoke"
+            | "stop the smoke"
+            | "clear the fog"
+            | "clear fog"
+            | "clear the haze"
+            | "clear haze"
+            | "clear the air" => ("sky({haze:1})", 0),
             "stop rain" | "stop raining" | "stop the rain" | "clear weather"
             | "clear the weather" => ("clearWeather()", 1),
             "make it snow" | "snow" | "snow outside" | "let it snow" => ("w.snow=1", 2),

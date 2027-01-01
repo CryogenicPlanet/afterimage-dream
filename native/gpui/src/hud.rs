@@ -827,6 +827,14 @@ pub(crate) fn overlay(
     } else {
         MUTED
     };
+    let low_memory_time = g.set.memory.is_some() && g.frame.is_none() && secs <= 15;
+    let time_ink = if low_memory_time && secs <= 5 {
+        WARN
+    } else if low_memory_time {
+        GOLD
+    } else {
+        CREAM
+    };
     let time = if g.frame.is_some() {
         g.station_label().unwrap_or_else(|| match g.set.depth {
             Depth::Hotel => "I".into(),
@@ -846,7 +854,7 @@ pub(crate) fn overlay(
                 .flex()
                 .items_baseline()
                 .gap(px(12.))
-                .child(shadowed(|c| title(&time, 26.).text_color(rgb(c)), CREAM))
+                .child(shadowed(|c| title(&time, 26.).text_color(rgb(c)), time_ink))
                 .when(g.mood.time_scale != 1., |row| {
                     let rate = format!("{:.2}×", g.mood.time_scale);
                     row.child(shadowed(|c| caption(&rate).text_color(rgb(c)), GOLD))

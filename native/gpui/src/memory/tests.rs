@@ -381,3 +381,45 @@ fn each_answer_has_three_consistent_pairs_and_personal_clues_for_both_missions()
         }
     }
 }
+
+#[test]
+fn inner_dream_exit_names_exact_cause_for_timeout_capture_and_wake() {
+    let mut g = game(1, 0);
+    descend(&mut g, 0);
+    g.r.ticks = g.r.deadline - 1;
+    g.advance(0.1);
+    assert_eq!(g.dives.depth(), 0);
+    assert!(
+        g.speech.contains("Mira’s dream ran out of time"),
+        "{}",
+        g.speech
+    );
+    assert!(
+        g.alarm
+            .as_ref()
+            .is_some_and(|(_, text)| text.contains("timed out")),
+        "{:?}",
+        g.alarm
+    );
+
+    descend(&mut g, 2);
+    g.r.outcome = 2;
+    g.kick_if_needed();
+    assert_eq!(g.dives.depth(), 0);
+    assert!(
+        g.speech.contains("Ada’s subconscious forced you awake"),
+        "{}",
+        g.speech
+    );
+    assert!(
+        g.alarm
+            .as_ref()
+            .is_some_and(|(_, text)| text.contains("Caught in Ada’s dream")),
+        "{:?}",
+        g.alarm
+    );
+
+    descend(&mut g, 4);
+    g.wake().unwrap();
+    assert!(g.speech.contains("Woke from Tess’s dream"), "{}", g.speech);
+}
