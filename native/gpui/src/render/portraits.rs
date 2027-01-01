@@ -1,8 +1,8 @@
 //! One replaceable face per palette slot. Indices (including all three
 //! simplified meshes), ribbons and clothing remain on the original model.
 use super::{
-    CAST, CastPart, Model, Renderer, TV, Use, VISITORS, View, cast_slice, gpu, group, init,
-    model_id, reflections::SkinKind, texture,
+    CAST, CastPart, Model, Renderer, TV, Use, VISITORS, View, cast_slice, gpu, group,
+    horizon::Passer, init, model_id, reflections::SkinKind, texture,
 };
 use crate::wardrobe::{Wardrobe, identity::Identity};
 use glam::Vec3;
@@ -112,7 +112,7 @@ impl Studio {
 }
 
 impl Renderer {
-    pub(super) fn prepare_portraits(&mut self, v: &mut View) {
+    pub(super) fn prepare_portraits(&mut self, v: &mut View, met: &[Passer]) {
         // Work on the renderer's private copy, so the HUD, AI and saved
         // portrait still use the resident's original index. Keep the veil,
         // flowers, jewellery and other signatures with their owners.
@@ -128,7 +128,7 @@ impl Renderer {
                 }
             }
         }
-        let mut missing = Vec::new();
+        let mut wanted = Vec::new();
         for id in 0..CAST + v.visitors.len().min(VISITORS) {
             if id < CAST && !v.present[id] {
                 continue;
@@ -140,7 +140,11 @@ impl Renderer {
             } else {
                 id
             };
-            let want = Identity::projection(v.venue.seed, v.scene_id, slot);
+            wanted.push((id, Identity::projection(v.venue.seed, v.scene_id, slot)));
+        }
+        wanted.extend(met.iter().map(|p| (p.slot, Some(p.face))));
+        let mut missing = Vec::new();
+        for (id, want) in wanted {
             let entry = &mut self.portraits.slots[id];
             if entry.as_ref().map(|p| p.identity) != want {
                 *entry = None;

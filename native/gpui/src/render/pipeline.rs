@@ -949,6 +949,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 ("coach_finish", false),
             ],
         ));
+        fn_bools.push(("abroad", &[("has_hair", false)]));
         fn_bools.push(("dressed", &[("wisp", false), ("solid", true)]));
     } else if is_costume {
         fn_bools.push((

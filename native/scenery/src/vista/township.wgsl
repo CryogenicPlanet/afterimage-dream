@@ -309,29 +309,14 @@ fn room_light(q:vec2f,s:vec2f,half:f32,base_y:f32,head_y:f32,id:vec2f,kind:u32,p
             let stick=select(couch,min(table,chair),c>.5);
             colour=mix(colour,mix(vec3f(.055,.022,.018),vec3f(.035,.042,.038),b)*(.4+glow),proud(stick,aa)*seen);
         }
-        if kind==1u && seen>0. {
-            // Round tables, bentwood backs and a few late guests.
-            let g=vec2f(o.x+id.x*.7,o.y-base_y);
-            let seat=floor(g.x/.92);
-            let x=(fract(g.x/.92)-.5)*.92;
-            let r=grain(vec2f(seat,id.y+4.));
-            let top=min(boxed(vec2f(x,g.y-.75),vec2f(.29,.018)),boxed(vec2f(x,g.y-.38),vec2f(.02,.38)));
-            let sway=.02*sin(f.eye_time.w*(.5+r)+r*31.);
-            // Shoulders slope to the neck, one hand is at the glass.
-            let at=vec2f(x-.25+.6*sway,g.y);
-            let coat=.045+(.075+.05*smoothstep(.62,.93,g.y))*(1.-smoothstep(.93,1.07,g.y));
-            let torso=max(abs(at.x)-coat,max(.50-g.y,g.y-1.13));
-            let arm=min(capsule(at,vec2f(-.12,.93),vec2f(-.17,.74),.040),capsule(at,vec2f(-.17,.74),vec2f(-.30,.83),.030));
-            let body=select(1.,min(torso,arm),r>.42);
-            let head=select(1.,length(vec2f(at.x+.4*sway+.015,(g.y-1.21)*.80))-.082,r>.42);
-            let hair=max(head-.010,max(.080-length(vec2f(at.x+.4*sway+.055,(g.y-1.165)*.80)),1.15-g.y));
-            let cloth=mix(vec3f(.026,.021,.022),mix(vec3f(.075,.014,.014),vec3f(.022,.030,.045),step(.72,r)),step(.56,r));
-            colour=mix(colour,cloth*(.5+2.*glow),proud(body,aa)*seen);
-            colour=mix(colour,vec3f(.23,.13,.085)*(.3+1.1*glow),proud(head,aa)*seen);
-            colour=mix(colour,vec3f(.020,.013,.010)*(.5+2.*glow),proud(hair,aa)*seen);
-            colour=mix(colour,vec3f(.030,.022,.019)*(.5+2.*glow),proud(top,aa)*seen);
-            let candle=vec2f(x+.08,g.y-.83);
-            colour+=seen*vec3f(1.,.52,.17)*exp(-1100.*dot(candle,candle)/(1.+900.*aa*aa))/(1.+900.*aa*aa)*2.4;
+        if kind==1u {
+            // Round tables with a candle on each, and a few late guests.
+            let g=vec3f(q.x+id.x*.7,q.y-base_y,0.);
+            let party=cafe_party(g,vec3f(s,1.),id.y,t);
+            if party.w<t {colour=mix(colour,party.rgb*.8,fine);}
+            let x=g.x+s.x*1.25;
+            let candle=vec2f(x-round(x/2.1)*2.1,g.y+s.y*1.25-.84);
+            colour+=step(1.25,party.w+.02)*fine*vec3f(1.,.52,.17)*exp(-1100.*dot(candle,candle)/(1.+900.*aa*aa))/(1.+900.*aa*aa)*2.4;
         }
         if kind>1u && kind<5u {
             // Goods on a step right behind the glass, lit from above.
@@ -736,8 +721,8 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
         // Light through the cloth from the room, and light from the street on
         // the side we see. The second is all a dark window has.
         let back=dot(room.mean,vec3f(.35,.5,.15))*vec3f(1.)*.35+room.mean*.75;
-        room.colour=town_window_walker(room.colour,room.mean,q,slope,o.half,o.lo,id,aa,pixel,front);
         let outside=town_light(field,n,up,visible,.55)*.62;
+        if front {room.colour=town_lodger(room.colour,room.mean,outside,q,slope,o.half,o.lo,id,aa,pixel);}
         let fabric=cloth*fold*(back*1.7+outside);
         var dressed=mix(room.colour,room.mean*vec3f(1.,.98,.92)*(1.05+.22*(fold-.8)*3.),sheer);
         dressed+=sheer*vec3f(.58,.57,.54)*fold*outside;
@@ -745,15 +730,6 @@ fn facade(v:Varying,base:vec3f,n:vec3f,pixel:f32,visible:f32,field:vec3f)->Town 
         dressed=mix(dressed,vec3f(.09,.06,.03),cafe*facade_line(c.y-rod,.008,aa)*fine);
         dressed=mix(dressed,(room.mean*vec3f(1.16,1.02,.82)+vec3f(.55,.50,.40)*outside)*(1.-.35*fract(c.y*9.)*fine*step(.92,drape)),roller*.92);
         room.colour=dressed;
-        // Now and then somebody stands at the window.
-        if front && whim>.955 && unit>.5 && fine>0. {
-            let m=q+slope*.42+vec2f((unit-.75)*.5*o.half+.02*sin(f.eye_time.w*.43+unit*40.),0.);
-            let base_y=o.lo-.25;
-            let head=length((m-vec2f(.015*sin(f.eye_time.w*.31),base_y+1.38))*vec2f(1.12,1.))-.105;
-            let body=length(vec2f(m.x*1.02,max(0.,abs(m.y-base_y-.62)-.42)))-.21;
-            let neck=boxed(m-vec2f(0.,base_y+1.2),vec2f(.045,.1));
-            room.colour=mix(room.colour,room.colour*.10+room.mean*.05,proud(min(head,min(body,neck)),aa*1.4)*fine);
-        }
     }
 
     // Each leaf hangs a little differently, so the skyline breaks across them.

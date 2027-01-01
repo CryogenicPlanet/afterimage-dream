@@ -29,6 +29,7 @@ use crate::{
     stage::{LightPoint, VISITORS, View},
     wardrobe::{
         CAST, PALETTE, StrikeMesh, Tear, Wardrobe, identity::Head, model_id,
+        outfit::{Hides, PIECES},
         tulle::{self, Tulle},
         wearer::WEARER,
     },
@@ -177,6 +178,27 @@ struct Model {
     far_count: u32,
     parts: Vec<CastPart>,
     limbs: Vec<rays::Limb>,
+    outfit: Option<Outfit>,
+}
+
+/// Street clothes over the same bones as the body.
+struct Outfit {
+    vertices: gpu::Buffer,
+    /// Near and far, with where each piece is in them.
+    shapes: [(gpu::Buffer, [Range<u32>; PIECES]); 2],
+    hides: Hides,
+    joints: venue::Joints,
+    material: gpu::BindGroup,
+}
+impl Outfit {
+    fn draw(&self, r: &mut gpu::RenderPass, id: usize, worn: [bool; PIECES], far: bool) {
+        let (indices, pieces) = &self.shapes[usize::from(far)];
+        r.set_vertex_buffer(0, self.vertices.slice(..));
+        r.set_index_buffer(indices.slice(..), gpu::IndexFormat::Uint16);
+        for (piece, _) in pieces.iter().zip(worn).filter(|(_, on)| *on) {
+            r.draw_indexed(piece.clone(), 0, id as u32..id as u32 + 1);
+        }
+    }
 }
 
 /// How a part of a person covers what is behind it.
@@ -2338,6 +2360,7 @@ impl Renderer {
             strike_mesh: StrikeMesh,
             parts: Vec<PreparedPart>,
             tulle: Option<Tulle>,
+            outfit: Option<(crate::wardrobe::outfit::Outfit, gpu::Buffer)>,
         }
         let weft = tulle::weft();
         let weft = (init(&d, "Veil", Use::INDEX, cast_slice(&weft.0)), weft.1);
@@ -2407,6 +2430,18 @@ impl Renderer {
                                                 format!("No clothing surface on {}", a.file)
                                             })?;
                                         let marks = seams.marks();
+                                        let outfit = (id >= 8).then(|| {
+                                            let mut cloth =
+                                                vec![[1., 1., 1., a.height], [0.8, 0., 0., 28.]];
+                                            cloth.extend(marks);
+                                            let mut cut = crate::wardrobe::outfit::cut(
+                                                &v, &i, &sections, &a.joints, id, a.height,
+                                            );
+                                            (cut.far, cut.far_pieces) =
+                                                reflections::simplify_outfit(&cut);
+                                            let cloth = cast_slice(&cloth);
+                                            (cut, init(&d, "Streetwear", Use::UNIFORM, cloth))
+                                        });
                                         let mut first = 0u32;
                                         let mut lod_spec = Vec::with_capacity(sections.len());
                                         for p in &sections {
@@ -2580,6 +2615,7 @@ impl Renderer {
                                             strike_mesh: StrikeMesh::new(&v, i, &sections),
                                             parts,
                                             tulle,
+                                            outfit,
                                         })
                                     })
                                     .collect::<Result<Vec<_>>>()
@@ -2768,7 +2804,26 @@ impl Renderer {
                         }
                     })
                     .collect();
+                let outfit = a.outfit.map(|(cut, cloth)| Outfit {
+                    joints: venue::Joints::new(&cut.vertices),
+                    vertices: init(&d, "Streetwear", Use::VERTEX, cast_slice(&cut.vertices)),
+                    shapes: [(&cut.indices, cut.pieces), (&cut.far, cut.far_pieces)].map(
+                        |(i, pieces)| {
+                            (
+                                init(&d, "Streetwear elements", Use::INDEX, cast_slice(i)),
+                                pieces,
+                            )
+                        },
+                    ),
+                    hides: cut.hides,
+                    material: group(
+                        &d,
+                        &pipelines.cloth,
+                        &[TV(&maps[""]), TV(&maps["flat"]), cloth.as_entire_binding()],
+                    ),
+                });
                 Model {
+                    outfit,
                     head: a.head,
                     limbs: a.limbs,
                     seams: a.seams,
@@ -3239,8 +3294,18 @@ impl Renderer {
         } else {
             None
         };
-        self.prepare_portraits(&mut v);
         self.prepare_scene(&v, light_shell);
+        // Whoever the player can reach in the street has a body of their own.
+        let met = if mezzanine == 0. && v.visitors.is_empty() {
+            let player = v.wearer.map_or(xz(v.camera.p, v.camera.eye), |w| w.eye);
+            let player = v.bend.unmap(player).unwrap_or(player);
+            self.horizon
+                .life
+                .meet(&self.queue, &self.wardrobe, player, v.time)
+        } else {
+            vec![]
+        };
+        self.prepare_portraits(&mut v, &met);
         self.prepare_water(&v)?;
         let t = &mut self.targets;
         let d = &self.device;
@@ -3679,6 +3744,33 @@ impl Renderer {
             );
             visible.push(id);
         }
+        let mut worn = [[false; PIECES]; CAST + VISITORS];
+        let mut fading = [false; CAST + VISITORS];
+        for p in &met {
+            let (id, m) = (p.slot, &p.motion);
+            let feet = xz(m.pos, m.floor);
+            let fold =
+                Mat4::from_rotation_translation(v.bend.orientation(feet), v.bend.point(feet))
+                    * Mat4::from_translation(-feet);
+            (worn[id], fading[id]) = (p.worn, p.fading());
+            centers[id] = fold.transform_point3(feet + Vec3::Y);
+            palette[id] = if let Some((bicycle, crank, turn)) = p.ride {
+                let bones = self.wardrobe.ride(id, crank, turn, v.time);
+                bones.map(|b| fold * bicycle * b)
+            } else {
+                let mut pose =
+                    self.wardrobe
+                        .sample_at(id, m, v.time, Default::default(), m.floor, eyes(id));
+                self.momentum
+                    .carry(&self.wardrobe, id, m, v.time, &mut pose);
+                pose.place_instance(id, m, m.floor);
+                pose.bones.map(|b| fold * b)
+            };
+            m.send_face(&mut palette[id]);
+            let hides = self.cast[model_id(id)].outfit.as_ref().map(|o| o.hides);
+            p.sign(&mut palette[id], &hides.unwrap_or_default());
+            visible.push(id);
+        }
         if let Some(w) = v.wearer.filter(|_| mezzanine == 0.) {
             let worn = self.wardrobe.wear(&w, v.time);
             palette[WEARER] = worn.bones;
@@ -3707,7 +3799,7 @@ impl Renderer {
         if show_echoes {
             self.echoes.finish(&mut v, strained);
         }
-        let people = visible.last().map_or(0, |&id| id + 1);
+        let people = visible.iter().max().map_or(0, |id| id + 1);
         q.write_buffer(&self.skin, 0, cast_slice(&palette[..people]));
         // Someone who was out of sight, or whose slot changed hands, has no
         // last position to move from. Cuts and photographs discard history.
@@ -3990,13 +4082,10 @@ impl Renderer {
                             continue;
                         }
                     }
-                    if !unified && active_solid != Some(part.solid_opaque) {
-                        r.set_pipeline(if part.solid_opaque {
-                            solid_pipe
-                        } else {
-                            alpha_pipe
-                        });
-                        active_solid = Some(part.solid_opaque);
+                    let solid = part.solid_opaque && !fading[id];
+                    if !unified && active_solid != Some(solid) {
+                        r.set_pipeline(if solid { solid_pipe } else { alpha_pipe });
+                        active_solid = Some(solid);
                     }
                     let (vertices, material) = self.portraits.dress(id, model, part);
                     if v_bound != Some(vertices) {
@@ -4026,6 +4115,20 @@ impl Renderer {
                         _ => base_range.clone(),
                     };
                     r.draw_indexed(range, 0, i..i + 1);
+                }
+                let seen = |o: &&Outfit| inside || frustum.sees_skin(o.joints.posed(&palette[id]));
+                if let Some(outfit) = model
+                    .outfit
+                    .as_ref()
+                    .filter(|_| !soft && worn[id] != [false; PIECES])
+                    .filter(seen)
+                {
+                    if !unified {
+                        r.set_pipeline(if fading[id] { alpha_pipe } else { solid_pipe });
+                        active_solid = Some(!fading[id]);
+                    }
+                    r.set_bind_group(1, &outfit.material, &[]);
+                    outfit.draw(r, id, worn[id], use_lod || eff_dist > 4.);
                 }
             }
         };
@@ -4215,6 +4318,9 @@ impl Renderer {
                         // every lock of it.
                         let hair = &model.parts.last().unwrap().full;
                         r.draw_indexed(0..thin(hair, 4.4).end, 0, id as u32..id as u32 + 1);
+                    }
+                    if let Some(outfit) = &model.outfit {
+                        outfit.draw(r, id, worn[id], true);
                     }
                 }
             };
@@ -4866,6 +4972,10 @@ impl Renderer {
                             v.camera.p
                         };
                         for &id in &ordered {
+                            // Nobody in the street wears sequins.
+                            if met.iter().any(|p| p.slot == id) {
+                                continue;
+                            }
                             let gbounds = grain_posed[id];
                             if gbounds.is_none()
                                 && pass > STAGE

@@ -2,9 +2,12 @@
 //! Every mesh uses the shared `geometry::Vertex` layout with `params` carrying
 //! `[roughness, metal, part_id, anim_weight]` so one instanced draw call per
 //! category can articulate limbs, wheels, wings and glowing lamps in WGSL.
-use crate::geometry::{Vertex, rgb};
+use crate::{
+    geometry::{Vertex, rgb},
+    wardrobe::ride::{CRANK, CRANKS, GRIP, PEDAL, SADDLE},
+};
 use glam::{Quat, Vec2, Vec3, vec2, vec3};
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 #[path = "cars.rs"]
 pub mod cars;
@@ -623,92 +626,235 @@ pub fn person_mesh() -> MeshData {
 
 /// Vintage European bicycle + dark-coated cyclist leaning gently over the handlebars.
 /// `part_id`: 0 = bicycle frame, 1 = front wheel (+0.54), 2 = rear wheel (-0.54),
-/// 3 = rider torso/head/arms, 4 = left pedaling leg, 5 = right pedaling leg,
-/// 6 = front dynamo lamp, 7 = rear red lamp.
+/// 3 = rider torso/head/arms, 4 = right pedaling leg, 5 = left pedaling leg,
+/// 6 = front dynamo lamp, 7 = rear red lamp, 8 = cranks, 9 = pedals.
 pub fn cyclist_mesh() -> MeshData {
+    const AXLE: f32 = 0.33;
     let mut m = MeshData::new();
-
-    // Spinning front and rear wheels (radius 0.33 m)
-    m.wheel_x(
-        vec3(0., 0.33, 0.54),
-        0.33,
-        0.022,
-        12,
-        0x19191e,
-        0x7c8288,
-        1.0,
-    );
-    m.wheel_x(
-        vec3(0., 0.33, -0.54),
-        0.33,
-        0.022,
-        12,
-        0x19191e,
-        0x7c8288,
-        2.0,
-    );
-
-    // Classic steel diamond frame
-    let bb = vec3(0., 0.30, -0.06);
-    let seat_top = vec3(0., 0.84, -0.22);
-    let head_top = vec3(0., 0.88, 0.38);
-    let head_bot = vec3(0., 0.72, 0.42);
-    let front_axle = vec3(0., 0.33, 0.54);
-    let rear_axle = vec3(0., 0.33, -0.54);
-    let frame_p = [0.40, 0.60, 0.0, 0.0];
-    for (a, b, r) in [
-        (bb, seat_top, 0.017),
-        (bb, head_bot, 0.017),
-        (seat_top, head_top, 0.016),
-        (head_bot, head_top, 0.019),
-        (head_bot, front_axle, 0.014),
-        (bb, rear_axle, 0.013),
-        (seat_top, rear_axle, 0.012),
-        (head_top, vec3(0., 0.99, 0.34), 0.015),
-    ] {
-        m.tube(a, b, r, r, 6, 0x263238, 0.0, frame_p, frame_p);
-    }
-    // Swept handlebars
-    for sx in [-1.0_f32, 1.0] {
+    let paint = [0.30, 0.25, 0.0, 0.0];
+    let chrome = [0.20, 0.85, 0.0, 0.0];
+    let rubber = [0.85, 0.02, 0.0, 0.0];
+    for (z, part) in [(0.54, 1.), (-0.54, 2.)] {
+        m.wheel_x(vec3(0., AXLE, z), AXLE, 0.019, 36, 0x19191e, 0xaab0b6, part);
         m.tube(
-            vec3(0., 0.99, 0.34),
-            vec3(sx * 0.24, 0.98, 0.26),
-            0.012,
-            0.012,
+            vec3(-0.05, AXLE, z),
+            vec3(0.05, AXLE, z),
+            0.018,
+            0.018,
+            10,
+            0xbec6cc,
+            0.,
+            chrome,
+            chrome,
+        );
+        // A mudguard follows the tyre from the front down to the back.
+        let arc: Vec<_> = (0..=16)
+            .map(|k| {
+                let a = -0.45 + (if part == 1. { 2.35 } else { 2.9 }) * k as f32 / 16.;
+                vec3(0., AXLE + 0.362 * a.cos(), z - 0.362 * a.sin())
+            })
+            .collect();
+        for w in arc.windows(2) {
+            let n = (w[0] + w[1]) * 0.5 - vec3(0., AXLE, z);
+            for (x0, x1, lean) in [
+                (-0.032, -0.014, -0.6),
+                (-0.014, 0.014, 0.),
+                (0.014, 0.032, 0.6_f32),
+            ] {
+                let low = |x: f32| if x.abs() > 0.02 { 0.97 } else { 1. };
+                let at = |p: Vec3, x: f32| vec3(x, AXLE, z) + (p - vec3(0., AXLE, z)) * low(x);
+                let corners = [at(w[0], x0), at(w[1], x0), at(w[1], x1), at(w[0], x1)];
+                let n = n.normalize() + Vec3::X * lean;
+                m.quad(corners, n, [Vec2::ZERO; 4], 0x263238, paint);
+            }
+        }
+        for x in [-0.045, 0.045] {
+            let foot = vec3(x, AXLE, z);
+            m.tube(
+                foot,
+                arc[if part == 1. { 15 } else { 14 }] + Vec3::X * x * 0.6,
+                0.003,
+                0.003,
+                5,
+                0xbec6cc,
+                0.,
+                chrome,
+                chrome,
+            );
+        }
+    }
+
+    // Steel diamond frame, with a fork and stays on both sides of the wheels.
+    let seat_top = vec3(0., 0.80, -0.215);
+    let head_top = vec3(0., 0.86, 0.39);
+    let head_bot = vec3(0., 0.71, 0.43);
+    for (a, b, r) in [
+        (CRANKS, seat_top, 0.0155),
+        (CRANKS, head_bot, 0.0165),
+        (seat_top, head_top, 0.0145),
+        (head_bot, head_top + vec3(0., 0.02, -0.005), 0.0185),
+    ] {
+        m.tube(a, b, r, r, 12, 0x263238, 0.0, paint, paint);
+    }
+    for x in [-1., 1.] {
+        let side = |p: Vec3, by: f32| p + Vec3::X * (x * by);
+        let (front, rear) = (vec3(0., AXLE, 0.54), vec3(0., AXLE, -0.54));
+        for (a, b, r) in [
+            (side(head_bot, 0.022), side(front, 0.046), 0.011),
+            (side(CRANKS, 0.03), side(rear, 0.052), 0.009),
+            (side(seat_top, 0.014), side(rear, 0.052), 0.008),
+        ] {
+            m.tube(a, b, r, r * 0.8, 10, 0x263238, 0.0, paint, paint);
+        }
+        // Swept handlebars, with a grip and a brake lever.
+        let stem = vec3(0., 0.985, 0.365);
+        let grip = side(GRIP.with_x(0.), GRIP.x);
+        let bend = side(vec3(0., 1.0, 0.375), 0.17);
+        m.tube(stem, bend, 0.011, 0.011, 10, 0xbec6cc, 0.0, chrome, chrome);
+        m.tube(bend, grip, 0.011, 0.011, 10, 0xbec6cc, 0.0, chrome, chrome);
+        let back = (grip - bend).normalize();
+        m.tube(
+            grip - back * 0.055,
+            grip + back * 0.055,
+            0.016,
+            0.0155,
+            10,
+            0x1c1512,
+            0.0,
+            rubber,
+            rubber,
+        );
+        let lever = bend + back * 0.03 - Vec3::Y * 0.018;
+        m.tube(
+            lever,
+            lever + back * 0.10 - Vec3::Y * 0.022,
+            0.005,
+            0.003,
             6,
             0xbec6cc,
             0.0,
-            [0.24, 0.85, 0.0, 0.],
-            [0.24, 0.85, 0.0, 0.],
+            chrome,
+            chrome,
         );
     }
-    // Leather saddle
-    m.box_part(
-        vec3(0., 0.89, -0.24),
-        vec3(0.085, 0.032, 0.13),
-        Quat::IDENTITY,
-        0x3a241b,
+    m.tube(
+        seat_top,
+        SADDLE - Vec3::Y * 0.05,
+        0.0125,
+        0.0125,
+        10,
+        0xbec6cc,
         0.0,
-        [0.65, 0.05, 0.0, 0.],
+        chrome,
+        chrome,
     );
+    m.tube(
+        head_top,
+        vec3(0., 0.985, 0.365),
+        0.0125,
+        0.0125,
+        10,
+        0xbec6cc,
+        0.0,
+        chrome,
+        chrome,
+    );
+    // A leather saddle: wide behind and a nose in front.
+    let leather = [0.50, 0.05, 0.0, 0.];
+    let rows = [
+        (-0.13, 0.055, 0.030),
+        (-0.10, 0.082, 0.040),
+        (-0.02, 0.060, 0.034),
+        (0.06, 0.026, 0.030),
+        (0.14, 0.018, 0.024),
+    ];
+    for w in rows.windows(2) {
+        for k in 0..8 {
+            let at = |(z, half, deep): (f32, f32, f32), k: usize| {
+                let a = PI * k as f32 / 8.;
+                SADDLE + vec3(half * a.cos(), deep * (a.sin().powf(0.5) - 1.), z)
+            };
+            let c = [at(w[0], k), at(w[1], k), at(w[1], k + 1), at(w[0], k + 1)];
+            let n = vec3((PI * (k as f32 + 0.5) / 8.).cos(), 0.8, 0.);
+            m.quad(c, n, [Vec2::ZERO; 4], 0x4a2c1e, leather);
+        }
+    }
+    // The case around the chain.
+    for x in [0.040, 0.052] {
+        let rim = [
+            vec2(-0.60, 0.33),
+            vec2(-0.54, 0.385),
+            vec2(-0.06, 0.400),
+            vec2(0.045, 0.30),
+            vec2(-0.06, 0.20),
+            vec2(-0.54, 0.275),
+        ];
+        let at = |q: Vec2| vec3(x, q.y, q.x);
+        for k in 1..5 {
+            let c = [at(rim[0]), at(rim[k]), at(rim[k + 1]), at(rim[k + 1])];
+            m.quad(
+                c,
+                if x > 0.045 { Vec3::X } else { Vec3::NEG_X },
+                [Vec2::ZERO; 4],
+                0x263238,
+                paint,
+            );
+        }
+    }
 
     // Front dynamo headlamp (part 6) & rear red tail lamp (part 7)
-    m.box_part(
-        vec3(0., 0.72, 0.48),
-        vec3(0.042, 0.042, 0.048),
-        Quat::IDENTITY,
+    let brass = [0.25, 0.80, 0.0, 0.0];
+    m.tube(
+        vec3(0., 0.80, 0.445),
+        vec3(0., 0.80, 0.505),
+        0.022,
+        0.044,
+        14,
+        0xb08d4a,
+        0.0,
+        brass,
+        brass,
+    );
+    let glass = [0.10, 0.0, 6.0, 1.0];
+    m.tube(
+        vec3(0., 0.80, 0.503),
+        vec3(0., 0.80, 0.512),
+        0.041,
+        0.028,
+        14,
         0xffdfa8,
         0.0,
-        [0.10, 0.0, 6.0, 1.0],
+        glass,
+        glass,
     );
     m.box_part(
-        vec3(0., 0.65, -0.68),
-        vec3(0.028, 0.032, 0.030),
+        vec3(0., 0.60, -0.795),
+        vec3(0.018, 0.024, 0.014),
         Quat::IDENTITY,
         0xff2620,
         0.0,
         [0.12, 0.0, 7.0, 1.0],
     );
+
+    // Cranks upright at the start of a turn, the left one up.
+    for side in [1., -1.] {
+        let steel = [0.20, 0.85, 8.0, 0.0];
+        let root = CRANKS + Vec3::X * (side * 0.062);
+        let end = root + Vec3::Y * (side * CRANK);
+        m.tube(CRANKS, root, 0.014, 0.012, 10, 0xbec6cc, 0.0, steel, steel);
+        m.tube(root, end, 0.011, 0.009, 8, 0xbec6cc, 0.0, steel, steel);
+        let out = PEDAL[0] - 0.062;
+        let fixed = [0.80, 0.05, 9.0, if side > 0. { 0. } else { 1. }];
+        let pedal = vec3(side * (0.062 + out), CRANKS.y, CRANKS.z);
+        m.box_part(
+            pedal,
+            vec3(0.046, PEDAL[1], 0.036),
+            Quat::IDENTITY,
+            0x1c1c20,
+            0.0,
+            fixed,
+        );
+    }
 
     // Part 3: Rider torso (leaning forward), head, cap, and arms reaching to handlebars
     m.tube(
@@ -769,7 +915,7 @@ pub fn cyclist_mesh() -> MeshData {
         );
     }
 
-    // Parts 4 & 5: Pedaling legs (left & right). `weight` = 0 at hip, 1 at pedal foot.
+    // Parts 4 & 5: Pedaling legs (right & left). `weight` = 0 at hip, 1 at pedal foot.
     for (sx, part_id) in [(-1.0_f32, 4.0_f32), (1.0, 5.0)] {
         let hip = vec3(sx * 0.11, 0.92, -0.22);
         let knee = vec3(sx * 0.13, 0.62, 0.02);

@@ -108,6 +108,7 @@ impl SkyFrame {
 mod spillway;
 #[path = "townlife.rs"]
 mod townlife;
+pub(super) use townlife::Passer;
 pub(super) mod transfer;
 mod visibility;
 pub(super) mod water;

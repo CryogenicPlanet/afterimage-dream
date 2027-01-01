@@ -23,6 +23,28 @@ impl Identity {
         Some(Self { seed, scene, slot })
     }
 
+    /// Somebody in the street, as `body`. Numbered far above every guest, and
+    /// one family after another, so neighbours never share a face.
+    pub fn passerby(seed: u32, number: usize, body: usize) -> Self {
+        Self {
+            seed,
+            scene: 0,
+            slot: 1024 + 8 * number + body % 8,
+        }
+    }
+
+    /// How a figure too far away to have a face shows the same person: linear
+    /// skin and hair.
+    pub fn colouring(self) -> (Vec3, Vec3) {
+        let f = self.generate(28.);
+        let skin = match f.skin {
+            2 | 5 | 13 => vec3(0.120, 0.058, 0.036),
+            6 | 8 | 11 => vec3(0.300, 0.155, 0.095),
+            _ => vec3(0.520, 0.310, 0.215),
+        };
+        (skin, f.hair)
+    }
+
     /// Personal rooms use slots 8 and 9 for watchers. Borrow the otherwise
     /// empty second row of guests for visitors of similar stature and gait.
     pub fn understudy(self) -> Option<usize> {

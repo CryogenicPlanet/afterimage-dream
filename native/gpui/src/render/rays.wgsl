@@ -139,15 +139,17 @@ const LAMP_GRID=vec3i(40,8,28);
     let here=textureLoad(depth,px,0);
     let p=point(px,size);
     let cell=vec3i(floor((p-FIELD_CORNER)/(4.*FIELD_CELL)));
+    let trip=textureLoad(stride,px,0);
+    let person=trip.x<8.;
     // The lamps' grid ends below the hall that hangs overhead. Leave that to the baked field.
-    if here>=1. || (cell.y>=LAMP_GRID.y && all(cell.xz>=vec2i(0)) && all(cell.xz<LAMP_GRID.xz)) {
+    // People in the town are lit by `abroad`, which asks for no rays.
+    if here>=1. || (cell.y>=LAMP_GRID.y && all(cell.xz>=vec2i(0)) && all(cell.xz<LAMP_GRID.xz))
+        || (person && f.scene.x==0. && p.z<-21.) {
         textureStore(canvas,out,0,vec4f(0.));
         textureStore(canvas,out,1,vec4f(0.,0.,60000.,1.));
         textureStore(canvas,out,2,vec4f(0.,1.,0.,0.));
         return;
     }
-    let trip=textureLoad(stride,px,0);
-    let person=trip.x<8.;
     var n:vec3f;
     var own=0u;
     if trip.x!=9. {

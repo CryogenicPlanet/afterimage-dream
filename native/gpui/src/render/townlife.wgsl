@@ -26,38 +26,72 @@ struct TownPose {
     fade: f32,
     travel: f32,
     s: f32,
+    gait: f32,
 }
 
-fn town_sample_path(c0: vec4f, c1: vec4f, c3: vec4f, ping_pong: f32, extra_s: f32) -> TownPose {
+// People on foot walk to the end of their path, turn around where they stand
+// and walk back. passers.rs follows the same rule, and a test holds it to this
+// number of seconds from one leg to the next.
+const TOWN_REST: f32 = 3.2;
+// Every party turns at a place of its own, `c3.xy` metres from the ends.
+fn town_stroll(c0: vec4f, c1: vec4f, c3: vec4f, total: f32) -> TownPose {
+    let span = total - c3.x - c3.y;
+    let rest = c0.w * TOWN_REST;
+    let soft = rest * 0.25;
+    let ahead = c1.x + c0.w * f.eye_time.w;
+    let leg = floor(ahead / (span + rest));
+    let x = ahead - leg * (span + rest) - rest * 0.5;
+    // Slow to a stop at both ends.
+    let from_start = clamp(x + soft, 0., 2. * soft);
+    let to_end = clamp(span - x + soft, 0., 2. * soft);
+    var s = select(x, from_start * from_start / (4. * soft), x < soft);
+    s = select(s, span - to_end * to_end / (4. * soft), x > span - soft);
+    let turned = smoothstep(0., 1., select((x - span - soft) / (2. * soft), 1. + (x + soft) / (2. * soft), x < 0.));
+    let back = leg - 2. * floor(leg * 0.5) > 0.5;
+    var pose = town_on_path(c0, c3.x + select(s, span - s, back));
+    let yaw = 3.14159265 * (turned + select(0., 1., back != (x < 0.)));
+    pose.fwd = normalize(vec3f(pose.fwd.x, 0., pose.fwd.z));
+    pose.fwd = vec3f(pose.fwd.x * cos(yaw) + pose.fwd.z * sin(yaw), 0., pose.fwd.z * cos(yaw) - pose.fwd.x * sin(yaw));
+    pose.right = vec3f(pose.fwd.z, 0., -pose.fwd.x);
+    pose.up = vec3f(0., 1., 0.);
+    pose.pos += pose.right * c1.y + pose.fwd * c1.z;
+    pose.travel = leg * span + s;
+    pose.gait = min(from_start, to_end) / (2. * soft);
+    return pose;
+}
+// The point `s` metres along a path and the directions there.
+fn town_on_path(c0: vec4f, s: f32) -> TownPose {
+    let start = u32(round(c0.x));
+    let count = u32(round(c0.y));
+    let uf = clamp(s / c0.z, 0., f32(count - 1u) - 0.0005);
+    let i = u32(floor(uf));
+    let frac = fract(uf);
+    let p0 = town_paths[start + i].xyz;
+    let p1 = town_paths[start + i + 1u].xyz;
+    let pm = town_paths[start + select(i - 1u, 0u, i == 0u)].xyz;
+    let p2 = town_paths[start + min(i + 2u, count - 1u)].xyz;
+    let t0 = normalize(p1 - pm + vec3f(0., 0., 1e-6));
+    let t1 = normalize(p2 - p0 + vec3f(0., 0., 1e-6));
+    let fwd = normalize(mix(t0, t1, frac));
+    return TownPose(mix(p0, p1, frac), fwd, vec3f(1., 0., 0.), vec3f(0., 1., 0.), 1., 0., s, 1.);
+}
+fn town_sample_path(c0: vec4f, c1: vec4f, c3: vec4f, mode: f32, extra_s: f32) -> TownPose {
     let count = u32(round(c0.y));
     if count < 2u {
         let yaw = c3.w;
         let fwd = vec3f(sin(yaw), 0., cos(yaw));
         let right = vec3f(cos(yaw), 0., -sin(yaw));
-        return TownPose(c3.xyz + vec3f(0., c1.z, 0.), fwd, right, vec3f(0., 1., 0.), 1., 0., 0.);
+        return TownPose(c3.xyz + vec3f(0., c1.z, 0.), fwd, right, vec3f(0., 1., 0.), 1., 0., 0., 0.);
     }
-    let start = u32(round(c0.x));
-    let ds = c0.z;
     let speed = c0.w;
-    let total = f32(count - 1u) * ds;
+    let total = f32(count - 1u) * c0.z;
     let t = f.eye_time.w;
     let travel = abs(speed) * t;
     var s = 0.;
     var dir_sign = select(-1., 1., speed >= 0.);
     var fade = 1.;
-    if ping_pong > 0.5 {
-        let margin = min(0.8, total * 0.08);
-        let span = max(0.5, total - 2. * margin);
-        let period = 2. * span;
-        let raw = c1.x + speed * t + extra_s;
-        let u = raw - floor(raw / period) * period;
-        let rev = u > span;
-        let raw_s = select(u, period - u, rev);
-        // Gentle slow-down at each turnaround end.
-        let frac_end = clamp(raw_s / span, 0., 1.);
-        let eased = mix(frac_end, frac_end * frac_end * (3. - 2. * frac_end), 0.14);
-        s = margin + eased * span;
-        if rev { dir_sign = -dir_sign; }
+    if mode > 0.5 {
+        return town_stroll(c0, c1, c3, total);
     } else {
         let cycle = max(total, c3.w);
         let base_raw = c1.x + speed * t;
@@ -69,7 +103,7 @@ fn town_sample_path(c0: vec4f, c1: vec4f, c3: vec4f, ping_pong: f32, extra_s: f3
             let edge = min(14.0, total * 0.16);
             let on_track = step(0.01, raw_off) * step(raw_off, total - 0.01);
             fade = smoothstep(0., edge, s) * smoothstep(0., edge, total - s) * on_track;
-        } else if ping_pong < -0.5 {
+        } else if mode < -0.5 {
             // Clamped mode for trailing boat wakes so they never stretch across the wrap seam.
             s = clamp(raw_off, 0., total);
             let edge = min(5.0, total * 0.10);
@@ -81,21 +115,21 @@ fn town_sample_path(c0: vec4f, c1: vec4f, c3: vec4f, ping_pong: f32, extra_s: f3
             fade = smoothstep(0., edge, s) * smoothstep(0., edge, total - s);
         }
     }
-    let uf = clamp(s / ds, 0., f32(count - 1u) - 0.0005);
-    let i = u32(floor(uf));
-    let frac = fract(uf);
-    let p0 = town_paths[start + i].xyz;
-    let p1 = town_paths[start + i + 1u].xyz;
-    let pm = town_paths[start + select(i - 1u, 0u, i == 0u)].xyz;
-    let p2 = town_paths[start + min(i + 2u, count - 1u)].xyz;
-    let t0 = normalize(p1 - pm + vec3f(0., 0., 1e-6));
-    let t1 = normalize(p2 - p0 + vec3f(0., 0., 1e-6));
-    let fwd = normalize(mix(t0, t1, frac)) * dir_sign;
+    var pose = town_on_path(c0, s);
+    pose.fwd *= dir_sign;
+    let fwd = pose.fwd;
     let horiz = normalize(vec3f(fwd.x, 0., fwd.z) + vec3f(1e-6, 0., 0.));
-    let right = vec3f(horiz.z, 0., -horiz.x);
-    let up = normalize(cross(fwd, right));
-    let pos = mix(p0, p1, frac) + right * c1.y + vec3f(0., c1.z, 0.);
-    return TownPose(pos, fwd, right, up, fade, travel, s);
+    pose.right = vec3f(horiz.z, 0., -horiz.x);
+    pose.up = normalize(cross(fwd, pose.right));
+    pose.pos += pose.right * c1.y + vec3f(0., c1.z, 0.);
+    pose.fade = fade;
+    pose.travel = travel;
+    return pose;
+}
+
+// A colour that passers.rs packed into one number.
+fn town_swatch(packed: f32) -> vec3f {
+    return unpack4x8unorm(u32(packed)).xyz;
 }
 
 fn rot_x(p: vec3f, pivot: vec3f, angle: f32) -> vec3f {
@@ -220,15 +254,18 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         n_intrinsic = normalize(right * ln.x + up * ln.y + fwd * ln.z);
         out_color = tint.rgb;
     } else {
-        let ping_pong = select(0., c2.w, kind == TL_PERSON);
-        let pose = town_sample_path(c0, c1, c3, ping_pong, 0.);
+        let pose = town_sample_path(c0, c1, c3, select(0., c2.w, kind == TL_PERSON), 0.);
         let scale = c1.w;
-        fade = pose.fade;
+        // A rider steps out of the mesh and leaves the bicycle.
+        let body = kind == TL_PERSON || (kind == TL_CYCLIST && part >= 3u && part <= 5u);
+        fade = pose.fade * select(1., motion.w, body);
+        // What passers.rs chose for the person this stands in for.
+        let looks = u32(c2.x);
+        let cloth = vec3f((vec3u(looks) >> vec3u(4u, 10u, 16u)) & vec3u(63u)) / 63.;
 
         if kind == TL_PERSON {
-            let has_umb = c2.x > 0.5;
-            let looks = fract(seed * 7.31);
-            if (part == 7u && !has_umb) || (part == 8u && (looks > 0.42 || has_umb)) || (part == 9u && looks < 0.60) {
+            let has_umb = (looks & 1u) != 0u;
+            if part >= 7u && ((looks >> (part - 7u)) & 1u) == 0u {
                 return Varying(vec4f(0., 0., 2., 1.), vec3f(0.), vec3f(0., 1., 0.), uv, vec4f(0.), vec4f(0.), vec3f(0.), 0., vec3f(0.));
             }
             // Material zones via uv.x: coat, dark trouser/shoe, skin, hair, scarf/umbrella.
@@ -237,22 +274,28 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             } else if uv.x > 0.90 {
                 out_color = inst_params.rgb;
             } else if uv.x > 0.70 {
-                let h = fract(seed * 17.3);
-                out_color = mix(out_color, mix(vec3f(0.36, 0.23, 0.13), vec3f(0.60, 0.58, 0.55), step(0.80, h)), step(0.48, h));
+                out_color = town_swatch(inst_params.w);
             } else if uv.x > 0.50 {
-                out_color = mix(out_color, vec3f(0.42, 0.27, 0.19), 0.9 * step(0.66, fract(seed * 11.9)));
+                out_color = town_swatch(tint.w);
+            } else if part == 8u {
+                out_color = tint.rgb * 0.85;
+            } else if part < 4u && w < 0.99 {
+                // A skirt ends above bare shins.
+                out_color = select(cloth, town_swatch(tint.w), (looks & 8u) != 0u && w > 0.6);
             }
             // A hat and long hair turn with the head.
             let part = select(part, 1u, part > 7u);
             if act == 0u {
                 // Real walk cycle driven by accumulated travel distance.
-                let ph = pose.travel * c2.y * 2.18 + c2.z;
-                let bob = abs(sin(ph)) * 0.032;
-                let twist = sin(ph) * 0.065;
+                let ph = pose.travel * c2.y + c2.z;
+                let swing = sin(ph) * pose.gait;
+                let lift = abs(swing);
+                let bob = lift * 0.032;
+                let twist = swing * 0.065;
                 if part == 2u || part == 3u {
                     let leg_ph = select(ph + 3.14159265, ph, part == 2u);
-                    let hip_a = sin(leg_ph) * 0.44;
-                    let knee_a = max(0., -cos(leg_ph)) * 0.48;
+                    let hip_a = sin(leg_ph) * 0.44 * pose.gait;
+                    let knee_a = max(0., -cos(leg_ph)) * 0.48 * pose.gait;
                     let hx = select(0.092, -0.092, part == 2u);
                     if w > 0.48 {
                         lp = rot_x(lp, vec3f(hx, 0.45, 0.), knee_a * smoothstep(0.45, 0.65, w));
@@ -262,14 +305,14 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
                     ln = rot_x_n(ln, hip_a);
                 } else if part == 4u {
                     // The skirt opens before and behind, or the knees come through it.
-                    let sway = sin(ph) * 0.056 * w * clamp(-lp.x * 12., -1., 1.);
-                    lp.z += sway + abs(sin(ph)) * 0.15 * w * clamp(lp.z * 12., -1., 1.);
+                    let sway = swing * 0.056 * w * clamp(-lp.x * 12., -1., 1.);
+                    lp.z += sway + lift * 0.15 * w * clamp(lp.z * 12., -1., 1.);
                 } else if part == 5u {
-                    let arm_a = -sin(ph) * 0.34;
+                    let arm_a = -swing * 0.34;
                     lp = rot_x(lp, vec3f(-0.180, 1.34, 0.), arm_a);
                     ln = rot_x_n(ln, arm_a);
                 } else if part == 6u {
-                    let arm_a = select(sin(ph) * 0.34, -0.68 + sin(ph) * 0.04, has_umb);
+                    let arm_a = select(swing * 0.34, -0.68 + swing * 0.04, has_umb);
                     lp = rot_x(lp, vec3f(0.180, 1.34, 0.), arm_a);
                     ln = rot_x_n(ln, arm_a);
                 } else if part == 7u {
@@ -300,20 +343,6 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
                 }
                 lp.x += 0.015 * sway * smoothstep(0.4, 1.3, lp.y);
             } else if act == 2u {
-                // Leaning forward over the stone river wall looking at the water.
-                let look = sin(t * 0.42 + c2.z);
-                if part == 0u || part == 1u || part == 5u || part == 6u {
-                    lp = rot_x(lp, vec3f(0., 0.86, 0.), 0.28);
-                    ln = rot_x_n(ln, 0.28);
-                }
-                if part == 5u || part == 6u {
-                    lp = rot_x(lp, vec3f(select(0.180, -0.180, part == 5u), 1.32, 0.12), -0.78);
-                    ln = rot_x_n(ln, -0.78);
-                }
-                if part == 1u {
-                    lp = rot_y(lp, vec3f(0., 1.40, 0.16), 0.24 * look);
-                }
-            } else if act == 3u {
                 // Seated on a cafe chair beside a marble table with smooth continuous knee bend.
                 let talk = sin(t * 1.25 + c2.z);
                 let lean_var = 0.14 + 0.12 * sin(seed * 19.3) + 0.03 * talk;
@@ -374,9 +403,10 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             world_intrinsic = pose.pos + pose.right * lp.x + pose.up * lp.y + pose.fwd * lp.z;
             n_intrinsic = normalize(pose.right * ln.x + pose.up * ln.y + pose.fwd * ln.z);
         } else if kind == TL_CYCLIST {
-            if part == 3u && uv.x < 0.25 {
-                out_color = tint.rgb;
-            } else if part == 1u {
+            if body {
+                out_color = select(cloth, town_swatch(tint.w), uv.x > 0.50 && uv.x < 0.70);
+            }
+            if part == 1u {
                 let spin = pose.travel / 0.33;
                 lp = rot_x(lp, vec3f(0., 0.33, 0.54), spin);
                 ln = rot_x_n(ln, spin);
@@ -385,9 +415,16 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
                 lp = rot_x(lp, vec3f(0., 0.33, -0.54), spin);
                 ln = rot_x_n(ln, spin);
             } else if part == 4u || part == 5u {
-                let crank = pose.travel / 0.58 + select(3.14159265, 0., part == 4u);
-                lp.y += sin(crank) * 0.13 * w;
-                lp.z += cos(crank) * 0.13 * w;
+                let crank = pose.travel / 0.58 + select(0., 3.14159265, part == 4u);
+                lp.y += cos(crank) * 0.165 * w;
+                lp.z += sin(crank) * 0.165 * w;
+            } else if part == 8u {
+                let spin = pose.travel / 0.58;
+                lp = rot_x(lp, vec3f(0., 0.30, -0.06), spin);
+                ln = rot_x_n(ln, spin);
+            } else if part == 9u {
+                let crank = pose.travel / 0.58 + 3.14159265 * w;
+                lp += vec3f(0., cos(crank), sin(crank)) * 0.165;
             } else if part == 6u {
                 emissive = 11.0;
                 out_color = vec3f(1.0, 0.84, 0.56);
@@ -563,13 +600,176 @@ fn car_street(v: Varying, c: CarView, ray: vec3f, spread: f32) -> vec3f {
     return mix(road, far, smoothstep(-edge, edge, h + select(0.28 / max(run, 1.), 0., open)));
 }
 
-fn car_ellipsoid(p: vec3f, d: vec3f, at: vec3f, half: vec3f) -> f32 {
+// Where a ray meets an ellipsoid, in lengths of d.
+fn ray_egg(p: vec3f, d: vec3f, at: vec3f, half: vec3f) -> f32 {
     let o = (p - at) / half;
     let r = d / half;
     let a = dot(r, r);
     let b = dot(o, r);
     let q = b * b - a * (dot(o, o) - 1.);
     return select(1e3, (-b - sqrt(max(q, 0.))) / a, q > 0. && b < 0.);
+}
+
+// A round bar from a to b, open at the ends.
+fn ray_bar(p: vec3f, d: vec3f, a: vec3f, b: vec3f, r: f32) -> f32 {
+    let ba = b - a;
+    let oa = p - a;
+    let bb = dot(ba, ba);
+    let bd = dot(ba, d);
+    let bo = dot(ba, oa);
+    let k = vec3f(bb * dot(d, d) - bd * bd, bb * dot(d, oa) - bo * bd, bb * (dot(oa, oa) - r * r) - bo * bo);
+    let h = k.y * k.y - k.x * k.z;
+    let t = (-k.y - sqrt(max(h, 0.))) / k.x;
+    let y = bo + t * bd;
+    return select(1e3, t, h > 0. && t > 0. && y > 0. && y < bb);
+}
+
+// Somebody who sits at x and faces z behind a pane of glass: pigment and shade,
+// and how far along the ray. The face is painted on an egg with a nose. hand is
+// where the one at the right is, from between the hips.
+fn seated(p: vec3f, d: vec3f, x: f32, own: f32, gaze: f32, hand: vec3f, hatted: bool, far: f32) -> vec4f {
+    let chest = vec3f(x, 0.84, 0.02);
+    // Most sightlines pass by.
+    if ray_egg(p, d, vec3f(x, 1.02, 0.14), vec3f(0.34, 0.44, 0.36)) >= far { return vec4f(0., 0., 0., 1e3); }
+    let lady = own > 0.52;
+    let turn = gaze + 0.25 * sin(f.eye_time.w * 0.37 + own * 40.);
+    let ahead = vec3f(sin(turn), 0., cos(turn));
+    let skull = vec3f(x, 1.165, 0.05);
+    let half = vec3f(0.076, 0.108, 0.092);
+    let head = ray_egg(p, d, skull, half);
+    let nose = ray_egg(p, d, skull + ahead * 0.088 - vec3f(0., 0.016, 0.), vec3f(0.013, 0.024, 0.019));
+    let neck = ray_bar(p, d, vec3f(x, 1.0, 0.02), vec3f(x, 1.12, 0.035), 0.050);
+    let hair = ray_egg(p, d, skull - ahead * select(0.014, 0.022, lady) + vec3f(0., select(0.022, 0.004, lady), 0.), half * select(vec3f(1.07, 1.02, 1.05), vec3f(1.20, 1.10, 1.10), lady));
+    let crown = ray_egg(p, d, skull + vec3f(0., 0.075, -0.008), vec3f(0.084, 0.064, 0.100));
+    let brim = ray_egg(p, d, skull + vec3f(0., 0.062, 0.), select(vec3f(0.128, 0.008, 0.142), vec3f(0.104, 0.014, 0.118), lady));
+    let felt = select(1e3, min(crown, brim), hatted);
+    var body = min(ray_egg(p, d, chest, vec3f(0.205, 0.235, 0.12)), ray_egg(p, d, chest + vec3f(0., 0.12, 0.), vec3f(0.215, 0.085, 0.095)));
+    body = min(body, ray_bar(p, d, vec3f(x, 0.46, 0.0), vec3f(x, 0.86, 0.015), 0.128));
+    var arms = 1e3;
+    var hands = 1e3;
+    for (var side = -1.; side < 2.; side += 2.) {
+        let palm = vec3f(x + side * hand.x, hand.yz);
+        let elbow = vec3f(x + side * 0.235, 0.77, 0.16);
+        arms = min(arms, ray_bar(p, d, vec3f(x + side * 0.185, 0.96, 0.02), elbow, 0.052));
+        arms = min(arms, min(ray_bar(p, d, elbow, palm, 0.042), ray_egg(p, d, elbow, vec3f(0.050))));
+        hands = min(hands, ray_egg(p, d, palm, vec3f(0.032, 0.040, 0.034)));
+    }
+    let face = min(head, nose);
+    let skin = min(min(face, neck), hands);
+    let cloth = min(body, arms);
+    // Hair falls from the brow past the temples, and a lady's to her collar.
+    let u = (p + d * hair - skull) / half;
+    let brow_line = 0.60 + 0.10 * sin(u.x * 5. + own * 30.);
+    let temple = (u.y > brow_line || dot(u, ahead) < select(0.18, 0.45, lady) - 0.25 * abs(u.y - 0.2)) && u.y > select(-0.45, -1.2, lady);
+    let locks = select(1e3, hair, temple);
+    let near = min(min(skin, felt), min(cloth, locks));
+    if near >= far { return vec4f(0., 0., 0., 1e3); }
+    let q = p + d * near;
+    let flesh = mix(vec3f(0.52, 0.31, 0.21), vec3f(0.20, 0.105, 0.065), smoothstep(0.35, 0.95, fract(own * 17.3)));
+    var wool = mix(vec3f(0.045, 0.055, 0.095), vec3f(0.22, 0.055, 0.055), step(0.3, fract(own * 5.7)));
+    wool = mix(wool, mix(vec3f(0.06, 0.10, 0.065), vec3f(0.20, 0.13, 0.065), step(0.8, fract(own * 5.7))), step(0.55, fract(own * 5.7)));
+    var n = normalize(q - vec3f(x, q.y - 0.02, 0.02));
+    var col = wool;
+    if near == felt {
+        n = normalize((q - skull - vec3f(0., 0.06, 0.)) * vec3f(1., 1.6, 1.));
+        col = wool * 0.55 * mix(1., 0.35, step(abs(q.y - skull.y - 0.078), 0.014));
+    } else if near == locks {
+        n = normalize((q - skull) / half);
+        col = mix(vec3f(0.035, 0.022, 0.016), vec3f(0.19, 0.115, 0.055), fract(own * 29.1)) * (0.55 + 0.9 * fibres(vec2f(atan2(q.x - x, q.z - skull.z) * 9., q.y * 14.) + own * 7.));
+    } else if near == face {
+        n = normalize((q - skull) / (half * half));
+        let w = (q - skull) / half;
+        let m = vec2f(abs(w.x * ahead.z - w.z * ahead.x), w.y);
+        let eye = (m - vec2f(0.37, 0.06)) / vec2f(0.17, 0.075);
+        let lid = 1. - smoothstep(0.8, 1.15, length(eye));
+        let brow = 1. - smoothstep(0.03, 0.07, abs(m.y - 0.25 + 0.25 * (m.x - 0.4) * (m.x - 0.4)) + 0.3 * max(0., abs(m.x - 0.38) - 0.17));
+        let socket = exp(-dot(m - vec2f(0.33, 0.11), m - vec2f(0.33, 0.11)) * 18.);
+        let mouth = (1. - smoothstep(0.04, 0.085, abs(m.y + 0.50))) * (1. - smoothstep(0.20, 0.27, m.x));
+        let cheek = exp(-dot(m - vec2f(0.5, -0.22), m - vec2f(0.5, -0.22)) * 9.);
+        col = flesh * (1. - 0.42 * socket) * mix(vec3f(1.), vec3f(1.15, 0.90, 0.86), cheek);
+        // Under the nose and the chin it is darker.
+        col *= 1. - 0.35 * exp(-dot(m - vec2f(0., -0.31), m - vec2f(0., -0.31)) * 60.) - 0.4 * smoothstep(-0.72, -0.98, m.y);
+        col = mix(col, flesh * vec3f(0.95, 0.42, 0.40), mouth * select(0.55, 0.95, lady));
+        col = mix(col, mix(vec3f(0.34, 0.32, 0.30), vec3f(0.03, 0.025, 0.02), 1. - smoothstep(0.30, 0.46, abs(eye.x))), lid);
+        col = mix(col, vec3f(0.05, 0.03, 0.02), 0.8 * brow);
+        col = select(col, flesh * 1.12, near == nose);
+    } else if near == skin {
+        col = flesh;
+    } else if near == body && q.z > 0.02 {
+        // Lapels lie dark beside a shirt or a scarf.
+        let v = abs(q.x - x) - 0.44 * max(0., q.y - 0.83);
+        col = mix(select(vec3f(0.50, 0.48, 0.44), vec3f(0.42, 0.27, 0.10), lady), wool, smoothstep(-0.004, 0.004, v));
+        col *= 1. - 0.45 * (1. - smoothstep(0., 0.012, abs(v - 0.040)));
+    }
+    let shade = 0.30 + 0.9 * saturate(0.30 * n.y + 0.45 * abs(n.x) + 0.40 * max(n.z, 0.));
+    return vec4f(col * shade, near);
+}
+
+// Small tables along the window of a café, seen from the street: whoever sits
+// at them, as `seated` gives it. p is over the floor on the glass, and d runs
+// one metre into the room.
+fn cafe_party(p: vec3f, d: vec3f, id: f32, far: f32) -> vec4f {
+    const PITCH = 2.1;
+    const ROW = 1.25;
+    var found = vec4f(0., 0., 0., far);
+    let begin = min(p.x + d.x * (ROW - 0.5), p.x + d.x * (ROW + 0.5)) - 1.;
+    let first = ceil(begin / PITCH - 0.5);
+    for (var k = 0.; k < 3.; k += 1.) {
+        let at = vec3f((first + k + 0.5) * PITCH - 0.5 * PITCH, 0., ROW);
+        let o = p - at;
+        if ray_egg(o, d, vec3f(0., 0.65, 0.), vec3f(1.25, 1.05, 0.72)) > far { continue; }
+        let r = grain(vec2f(first + k, id + 4.));
+        let wood = vec3f(0.11, 0.055, 0.032);
+        let top = ray_egg(o, d, vec3f(0., 0.745, 0.), vec3f(0.33, 0.014, 0.33));
+        let foot = min(ray_bar(o, d, vec3f(0., 0.02, 0.), vec3f(0., 0.74, 0.), 0.019),
+            ray_egg(o, d, vec3f(0., 0.02, 0.), vec3f(0.19, 0.035, 0.19)));
+        if top < found.w { found = vec4f(vec3f(0.34, 0.31, 0.28), top); }
+        if foot < found.w { found = vec4f(wood * 0.5, foot); }
+        for (var side = -1.; side < 2.; side += 2.) {
+            let own = fract(r * 17.3 + side * 0.31);
+            // They face each other, and the window a little.
+            let way = normalize(vec2f(-side, -0.35 - 0.3 * own));
+            let hip = vec2f(side * 0.60, 0.12);
+            let q = vec3f(dot(o.xz - hip, vec2f(way.y, -way.x)), o.y, dot(o.xz - hip, way));
+            let v = vec3f(dot(d.xz, vec2f(way.y, -way.x)), d.y, dot(d.xz, way));
+            // A bentwood chair.
+            var chair = ray_egg(q, v, vec3f(0., 0.45, 0.), vec3f(0.21, 0.022, 0.21));
+            chair = min(chair, ray_bar(q, v, vec3f(-0.15, 0.87, -0.215), vec3f(0.15, 0.87, -0.215), 0.014));
+            for (var leg = -1.; leg < 2.; leg += 2.) {
+                chair = min(chair, ray_bar(q, v, vec3f(leg * 0.17, 0., -0.20), vec3f(leg * 0.15, 0.87, -0.215), 0.014));
+                chair = min(chair, ray_bar(q, v, vec3f(leg * 0.17, 0., 0.18), vec3f(leg * 0.15, 0.45, 0.15), 0.014));
+            }
+            if chair < found.w { found = vec4f(wood, chair); }
+            if fract(r * 7.7 + side * 0.23) < 0.34 { continue; }
+            let cup = ray_egg(o, d, vec3f(side * 0.17, 0.785, -0.06), vec3f(0.038, 0.032, 0.038));
+            if cup < found.w { found = vec4f(vec3f(0.62, 0.59, 0.54), cup); }
+            // One hand is at the cup, and now and then they lean in to talk.
+            let lean = 0.035 * sin(f.eye_time.w * (0.3 + 0.3 * own) + own * 31.);
+            let who = seated(q - vec3f(0., 0.04, lean), v, 0., own, 0.25 * side, vec3f(0.10, 0.765, 0.30), own > 0.7, found.w);
+            if who.w < found.w { found = who; }
+            let skirt = own > 0.52;
+            var legs = 1e3;
+            var shoes = 1e3;
+            for (var leg = -1.; leg < 2.; leg += 2.) {
+                let knee = vec3f(leg * 0.085, 0.52, 0.40);
+                let heel = vec3f(leg * 0.085, 0.07, 0.34 + 0.05 * leg * (own - 0.5));
+                legs = min(legs, min(ray_bar(q, v, vec3f(leg * 0.085, 0.53, 0.), knee, 0.074), ray_egg(q, v, knee, vec3f(0.072))));
+                shoes = min(shoes, ray_egg(q, v, heel + vec3f(0., -0.03, 0.06), vec3f(0.042, 0.042, 0.125)));
+                let shin = ray_bar(q, v, knee, heel, select(0.055, 0.040, skirt));
+                if skirt && shin < found.w {
+                    found = vec4f(vec3f(0.36, 0.22, 0.16), shin);
+                } else {
+                    legs = min(legs, shin);
+                }
+            }
+            if legs < found.w {
+                let fold = 0.75 + 0.25 * sin((q.x + v.x * legs) * 70.);
+                found = vec4f(mix(vec3f(0.05, 0.05, 0.06), vec3f(0.13, 0.045, 0.05), step(0.75, own)) * fold, legs);
+            }
+            if shoes < found.w { found = vec4f(vec3f(0.02, 0.014, 0.012), shoes); }
+        }
+    }
+    return found;
 }
 
 // The cabin seen through the glass: two rows of seats, the wheel, whoever is
@@ -605,20 +805,13 @@ fn car_cabin(v: Varying, c: CarView, d: vec3f, ray: vec3f, roof: f32, seed: f32,
     // The driver sits on the left, often with company.
     for (var seat = 0; seat < 2; seat++) {
         if seat == 1 && fract(seed * 13.1) < 0.45 { break; }
-        let x = select(-0.30, 0.31, seat == 1);
-        let coat = mix(vec3f(0.035, 0.04, 0.06), vec3f(0.16, 0.06, 0.05), fract(seed * 7.9 + f32(seat) * 0.37));
-        let body = car_ellipsoid(p, d, vec3f(x, 0.84, 0.02), vec3f(0.205, 0.235, 0.12));
-        let head = car_ellipsoid(p, d, vec3f(x, 1.165, 0.05), vec3f(0.076, 0.108, 0.092));
-        let hat = car_ellipsoid(p, d, vec3f(x, 1.235, 0.04), vec3f(0.088, 0.062, 0.102));
-        let near = min(body, min(head, hat));
-        if near >= t { continue; }
-        t = near;
-        let q = p + d * near;
-        let skin = near == head;
-        let at = select(vec3f(x, 0.86, 0.02), vec3f(x, 1.17, 0.05), near != body);
-        let n = normalize(q - at);
-        let shade = 0.30 + 0.9 * saturate(0.35 * n.y + 0.65 * abs(n.x));
-        col = select(coat, vec3f(0.42, 0.25, 0.17), skin) * glow * shade * 1.5;
+        let own = fract(seed * 7.9 + f32(seat) * 0.37);
+        let found = seated(p, d, select(-0.30, 0.31, seat == 1), own, -0.3 * f32(seat),
+            select(vec3f(0.165, 0.95, 0.35), vec3f(0.07, 0.72, 0.30), seat == 1), true, t);
+        if found.w < t {
+            t = found.w;
+            col = found.rgb * glow * 1.6;
+        }
     }
     // Steering wheel, facing the driver.
     let tw = (0.36 - p.z) * inv.z;
@@ -881,10 +1074,7 @@ fn car_pixel(v: Varying, part: u32, pixel: f32, curve: f32) -> vec3f {
     // Smooth 4x4 Bayer screen-door fade at path ends so opaque cars, cyclists, and
     // boats gently dissolve into the distance instead of popping out in one frame.
     if v.tint.a < 0.99 {
-        let c = vec2u(v.clip.xy) & vec2u(3u);
-        let b = f32(((c.x ^ c.y) & 1u) * 8u + (c.y & 1u) * 4u
-            + (((c.x ^ c.y) >> 1u) & 1u) * 2u + ((c.y >> 1u) & 1u)) + 0.5;
-        if v.tint.a * 16.0 <= b { discard; }
+        if !dissolved(v.clip, v.tint.a * 0.5) { discard; }
     }
     let kind = u32(round(v.params.w));
     let part = u32(round(v.params.z));
@@ -1088,7 +1278,8 @@ fn car_pixel(v: Varying, part: u32, pixel: f32, curve: f32) -> vec3f {
         }
     } else {
         // Cyclist: same crisp lamp rim and metallic bike sheen.
-        lit += gas_hue() * length(field) * fresnel * 3.0 * night + sky_r * fresnel * (0.12 + 0.5 * metal);
+        let glints = street_lamps(v, n, eye, max(0.08, rough), max(0.04, metal), true).shine;
+        lit += gas_hue() * length(field) * fresnel * 3.0 * night + sky_r * mix(fresnel * 0.12, 0.55 + 0.45 * fresnel, metal) + glints * (1. - rough);
         if f.air.x > 0. {
             lit += key_colour() * fresnel * 0.38 * vis * f.air.x;
         }
@@ -1204,8 +1395,7 @@ fn car_pixel(v: Varying, part: u32, pixel: f32, curve: f32) -> vec3f {
     }
 
     if fx == FX_SHADOW {
-        let ping_pong = c2.w;
-        let pose = town_sample_path(c0, c1, c3, ping_pong, 0.);
+        let pose = town_sample_path(c0, c1, c3, c2.w, 0.);
         if pose.fade < 0.01 { return dead; }
         let hw = c2.x;
         let hl = c2.y;
@@ -1546,11 +1736,13 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
     return vec4f(0.);
 }
 
-// Occasional human silhouette walking past a lit residential window in township.wgsl.
-// Respects the dream clock (f.eye_time.w) and passes behind mullions and curtains.
-fn town_window_walker(
+// Somebody at home behind a window of township.wgsl, who crosses the room now
+// and then or stands and looks out. The room shines around them and the street
+// lights their front a little.
+fn town_lodger(
     colour: vec3f,
     mean: vec3f,
+    outside: vec3f,
     q: vec2f,
     slope: vec2f,
     half_w: f32,
@@ -1558,28 +1750,49 @@ fn town_window_walker(
     id: vec2f,
     aa: f32,
     pixel: f32,
-    front: bool,
 ) -> vec3f {
     let vis = 1. - smoothstep(0.06, 0.16, pixel);
-    if !front || vis <= 0.01 { return colour; }
-    let luma = dot(mean, vec3f(0.3, 0.5, 0.2));
-    if luma < 0.04 { return colour; }
-    let h0 = grain(id + vec2f(17.3, 53.1));
-    if h0 < 0.64 { return colour; }
+    let own = grain(id + vec2f(17.3, 53.1));
+    if own < 0.64 || vis <= 0.01 || dot(mean, vec3f(0.3, 0.5, 0.2)) < 0.04 { return colour; }
     let h1 = grain(id + vec2f(91.7, 11.4));
-    let period = 11.0 + 13.0 * h1;
-    let phase = fract(f.eye_time.w / period + h0 * 17.3);
-    // Cross the window during the active 56% of the cycle so several windows are mid-cross at once.
-    if phase > 0.56 { return colour; }
-    let u = phase / 0.56;
-    let dir = select(-1., 1., fract(h1 * 19.3) > 0.5);
-    let x_pos = dir * mix(-half_w * 1.38, half_w * 1.38, u);
-    let step_bob = abs(sin(u * 15.7)) * 0.038;
-    let m = q + slope * 0.52 - vec2f(x_pos, 0.);
-    let base_y = lo_y - 0.22 + step_bob;
-    let head = length((m - vec2f(0., base_y + 1.38)) * vec2f(1.12, 1.0)) - 0.115;
-    let neck = boxed(m - vec2f(0., base_y + 1.21), vec2f(0.050, 0.095));
-    let torso = length(vec2f(m.x * 1.02, max(0., abs(m.y - base_y - 0.64) - 0.42))) - 0.220;
-    let sil = proud(min(head, min(neck, torso)), aa * 1.4) * vis;
-    return mix(colour, colour * 0.05 + mean * 0.02, sil);
+    let time = f.eye_time.w;
+    // A walk takes the first 56% of a round, so several are on their way at once.
+    let u = fract(time / (11.0 + 13.0 * h1) + own * 17.3) / 0.56;
+    let stands = own > 0.93;
+    if u > 1. && !stands { return colour; }
+    let way = select(-1., 1., fract(h1 * 19.3) > 0.5);
+    let at = select(way * half_w * mix(-1.38, 1.38, u), way * 0.3 * half_w + 0.02 * sin(time * 0.43 + own * 40.), stands);
+    let bob = select(0.030 * abs(sin(u * 15.7)), 0., stands);
+    let m = q + slope * select(0.52, 0.36, stands) - vec2f(at, lo_y - 0.24 + bob);
+    let lady = fract(own * 71.) > 0.5;
+    let x = abs(m.x);
+    // Walkers turn their face where they go.
+    let gaze = select(0.030 * way, 0.012 * sin(time * 0.31 + own * 9.), stands);
+    let skull = m - vec2f(0.4 * gaze, 1.385);
+    let head = length(skull * vec2f(1.32, 1.)) - 0.112;
+    let hair = length((skull - vec2f(-0.5 * gaze, select(0.018, 0.004, lady))) * vec2f(select(1.24, 1.02, lady), 1.)) - 0.122;
+    let neck = max(x - 0.046, abs(m.y - 1.25) - 0.07);
+    // Shoulders fall to the arms, and the arms hang by a waist.
+    let broad = select(0.212, 0.182, lady);
+    let arch = saturate((m.y - 1.04) / 0.19);
+    let arm = x - broad * mix(0.28, 1., sqrt(1. - arch * arch)) - 0.012 * smoothstep(1., 0.7, m.y);
+    let trunk = max(arm, m.y - 1.235);
+    let edge = min(min(head, hair), min(neck, trunk));
+    let fine = aa * 1.4;
+    let skin = mix(vec3f(0.55, 0.34, 0.24), vec3f(0.22, 0.12, 0.08), smoothstep(0.5, 1., fract(h1 * 31.)));
+    let cloth = mix(mix(vec3f(0.42, 0.40, 0.36), vec3f(0.30, 0.07, 0.07), step(0.35, h1)), vec3f(0.07, 0.11, 0.20), step(0.7, h1));
+    let seam = (x - broad + 0.062) / 0.010;
+    var tone = cloth * (1. - 0.5 * exp(-seam * seam) * step(m.y, 1.08));
+    tone = mix(tone, skin, proud(min(neck, max(x - 0.30 * (m.y - 1.03), 1.03 - m.y)), fine));
+    tone = mix(tone, mix(vec3f(0.03, 0.02, 0.015), vec3f(0.22, 0.13, 0.06), fract(h1 * 13.)), proud(hair, fine));
+    let g = (skull - vec2f(gaze, 0.)) * vec2f(1.32, 1.) / 0.112;
+    let face = max(length(g * vec2f(1.14, 1.) + vec2f(0., 0.14)) - 0.88, g.y - 0.62);
+    let eyes = length((vec2f(abs(g.x), g.y) - vec2f(0.38, 0.06)) * vec2f(1., 1.9)) - 0.15;
+    let lips = length((g + vec2f(0., 0.50)) * vec2f(0.34, 1.)) - 0.075;
+    let features = skin * (1. - 0.75 * proud(eyes, fine * 9.) - 0.4 * proud(lips, fine * 9.));
+    tone = mix(tone, features, proud(face * 0.1, fine));
+    // Round toward the edges, where the room catches them from behind.
+    let rim = smoothstep(-0.030, 0., edge);
+    let lit = tone * (outside * 1.1 + mean * 0.16) * (1. - 0.35 * rim) + mean * tone * 0.8 * rim * rim;
+    return mix(colour, lit, proud(edge, fine) * vis);
 }

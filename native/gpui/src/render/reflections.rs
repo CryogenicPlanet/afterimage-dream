@@ -5,7 +5,10 @@ use super::{
     venue::{Bounds, Frustum},
 };
 use crate::geometry::{Instance, Vertex};
-use crate::wardrobe::SkinVertex;
+use crate::wardrobe::{
+    SkinVertex,
+    outfit::{Outfit, PIECES},
+};
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles, vec2, vec3};
 use std::{collections::HashMap, ops::Range};
 
@@ -584,6 +587,21 @@ pub(super) fn simplify_skin(
         ranges.push(start..out.len() as u32);
     }
     (out, ranges)
+}
+
+/// Streetwear for more than a few steps away.
+pub(super) fn simplify_outfit(o: &Outfit) -> (Vec<u16>, [Range<u32>; PIECES]) {
+    let pieces = o.pieces.clone().map(|p| (p, SkinKind::Cloth));
+    let spec = SkinLodSpec {
+        skin_step: 0.,
+        cloth_step: 0.018,
+        uv_bins: 1.,
+        hair_keep: 0.,
+        keep_eyes: false,
+        keep_brows: false,
+    };
+    let (indices, pieces) = simplify_skin(&o.vertices, &o.indices, &pieces, spec);
+    (indices, pieces.try_into().unwrap())
 }
 
 #[cfg(test)]

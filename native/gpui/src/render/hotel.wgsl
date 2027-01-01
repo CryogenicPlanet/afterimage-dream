@@ -96,6 +96,12 @@ fn landmarkMotion(v:vec3f,s:vec4f,axis:bool)->vec3f{
     if motion.w>=0. || motion.w==FLEX_JOINT {world=bendPoint(world);}
     return f.valley*vec4f(world,1.);
 }
+fn sunlit_once(p:vec3f,n:vec3f)->f32 {
+    let q=f.valley*vec4f(p+.064*n,1.);
+    let border=max(max(abs(q.x),abs(q.y)),abs(2.*q.z-1.));
+    let clear=textureSampleCompareLevel(silhouettes,compare,vec2f(.5)+q.xy*vec2f(.5,-.5),q.z-.00019);
+    return mix(clear,1.,smoothstep(.89,1.,border));
+}
 fn sunlit(p:vec3f,n:vec3f)->f32{
     let q=f.valley*vec4f(p+.064*n,1.);
     let uv=vec2f(.5)+q.xy*vec2f(.5,-.5);
@@ -103,8 +109,7 @@ fn sunlit(p:vec3f,n:vec3f)->f32{
     let dim=vec2f(textureDimensions(silhouettes));
     let border=max(max(abs(q.x),abs(q.y)),abs(2.*q.z-1.));
     if dim.x<768. {
-        let single=textureSampleCompareLevel(silhouettes,compare,uv,depth);
-        return mix(single,1.,smoothstep(.89,1.,border));
+        return sunlit_once(p,n);
     }
     let d=1./dim;
     if dim.x>3000. {
@@ -521,7 +526,16 @@ fn arris(side:vec3f,normal:vec3f)->vec3f {
 // The same body with its position one frame ago, from the bones stored after
 // everybody's current ones.
 struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f, @location(1) p:vec3f,
-    @location(2) now:vec3f, @location(3) was:vec3f, @location(4) n:vec3f, @location(5) @interpolate(flat) wearer:f32 }
+    @location(2) now:vec3f, @location(3) was:vec3f, @location(4) n:vec3f, @location(5) @interpolate(flat) wearer:f32,
+    @location(6) @interpolate(flat) veil:f32 }
+// Someone stepping out of the cheap figure of townlife.wgsl fills exactly the
+// pixels that it leaves. The fraction of an actor's number says how many.
+fn dissolved(clip:vec4f,actor:f32)->bool {
+    let c=vec2u(clip.xy)&vec2u(3u);
+    let x=c.x^c.y;
+    let b=f32((x&1u)*8u+(c.y&1u)*4u+((x>>1u)&1u)*2u+((c.y>>1u)&1u))+.5;
+    return fract(actor)*32.>b;
+}
 @vertex fn personStride(@builtin(instance_index) actor:u32,@location(0) pos:vec3f,@location(1) normal:vec3f,
       @location(2) uv:vec2f,@location(3) weight:vec4f,@location(4) ids:vec4u,@location(5) open:vec4f)->Stride {
     let v=figure(actor,pos,normal,uv,weight,ids,open);
@@ -531,11 +545,11 @@ struct Stride { @builtin(position) @invariant clip:vec4f, @location(0) uv:vec2f,
     let now=skin[i.x]*weight.x+skin[i.y]*weight.y+skin[i.z]*weight.z+skin[i.w]*weight.w;
     // Whatever else shapes the body this frame shaped it the last one too.
     let was=f.before*vec4f((m*vec4f(pos,1.)-now*vec4f(pos,1.)).xyz+v.p,1.);
-    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw,v.n,select(0.,wearer_mark(actor),cloth.params.w==23.));
+    return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw,v.n,select(0.,wearer_mark(actor),cloth.params.w==23.),v.intrinsic.z);
 }
 @fragment fn clothStride(v:Stride)->@location(0) vec4f {
     let hair=cloth.params.w==22.;
-    if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) {discard;}
+    if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) || dissolved(v.clip,v.veil) {discard;}
     let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
     return vec4f(trip,folded(v.n)+vec2f(v.wearer,0.));
 }
@@ -566,6 +580,8 @@ fn leg_line(person:u32,leg:u32,rest:array<vec3f,4>)->array<vec3f,4> {
 // The player's own body. Through its own eyes the head folds away into the
 // collar, and an arm that the tool in hand already shows into its shoulder.
 const WEARER=63u;
+// Somebody from the street, whom passers.rs gives a body for a while.
+fn townsperson(actor:u32)->bool {return actor>=40u && actor!=WEARER;}
 fn tucked(p:vec3f,weight:vec4f,ids:vec4u)->vec3f {
     let head=dot(weight,select(vec4f(0.),vec4f(1.),(ids>=vec4u(25u) & ids<=vec4u(26u)) | (ids>=vec4u(33u) & ids<vec4u(42u))));
     let arm=dot(weight,select(vec4f(0.),vec4f(1.),(ids>=vec4u(16u) & ids<=vec4u(24u)) | ids>=vec4u(44u)));
@@ -614,10 +630,30 @@ fn pressed(p:vec3f)->vec3f {
     }
     return q;
 }
+// What a coat or a hat covers draws in, or it would show through wherever the
+// two bend differently. `Passer::sign` leaves the measures in unused rows.
+fn drawn_in(actor:u32,at:vec3f,normal:vec3f)->vec3f {
+    let a=skin[actor*46u+3u];
+    let b=skin[actor*46u+4u];
+    if cloth.params.w==22. {return vec3f(at.x,select(at.y,min(at.y,b[1].w+.09*at.z),b[1].w>0.),at.z);}
+    if a[0].w<=0. || !(cloth.params.w==20. || cloth.params.w==23. || cloth.params.w==25.) {return at;}
+    let arm=smoothstep(.15,.25,abs(at.x));
+    let shirt=smoothstep(a[1].w-.05,a[1].w,at.y)*(1.-smoothstep(.09,.13,abs(at.x)))*step(0.,at.z);
+    let under=smoothstep(a[0].w-.07,a[0].w+.02,at.y)*(1.-smoothstep(a[2].w-.05,a[2].w-.02,abs(at.x)))
+        *(1.-smoothstep(b[0].w-.05,b[0].w-.01,at.y))*(1.-shirt);
+    // The trunk draws in toward its middle, so that flaps and linings go along.
+    let far=length(at.xz);
+    let dress=cloth.params.w==23.;
+    let skirt=smoothstep(.25,.50,a[1].w-at.y)*select(.012,.30,dress);
+    let trunk=vec3f(at.x,0.,at.z)*(min(.040+skirt,select(.55,.85,dress)*far)/max(far,1.e-4))
+        +vec3f(0.,.016*smoothstep(b[0].w-.16,b[0].w-.07,at.y),0.);
+    return at-under*mix(trunk,normal*.013,arm);
+}
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*46u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    let rest=caught_satin(actor,ids.x,pos,uv)+expression(actor,pos,uv);
+    var rest=caught_satin(actor,ids.x,pos,uv)+expression(actor,pos,uv);
+    if townsperson(actor) {rest=drawn_in(actor,rest,normal);}
     var p=vec4f((m*vec4f(rest,1.)).xyz,1.);
     // The fitted train belongs to the pelvis. Resolve its edge against the
     // actual carpet while the dancer sinks into a step.
@@ -629,7 +665,10 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
     if actor==WEARER {p=vec4f(tucked(p.xyz,weight,ids),1.);}
     var tone=cloth.tint.rgb;
     let material=cloth.params.w;
-    if actor>=8u && material==23. {
+    if townsperson(actor) {
+        let bone=skin[actor*46u+5u];
+        if material==23. || material==25. {tone=vec3f(bone[0].w,bone[1].w,bone[2].w);}
+    } else if actor>=8u && material==23. {
         // Reserve white silk for the couple. Dye background dresses once
         // in a restrained jewel-tone ensemble so repeated rigs stay distinct.
         let jewels=array<vec3f,8>(
@@ -639,7 +678,7 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
         tone*=jewels[(slot+(slot/8u)*2u)%8u];
     }
     // Only fabric can carry fuel or a tear. Pass the facing weight and wearer.
-    var fabric=vec3f(0.,0.,f32(actor));
+    var fabric=vec3f(0.,0.,f32(actor)+.49*select(0.,skin[actor*46u+2u][0].w,actor>=40u));
     if actor<40u && (material==23. || material==25. || material==29.) {
         fabric.x=f.burning[actor/4u][actor%4u];
         let tear=f.tears[actor];
@@ -660,6 +699,13 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
         finish=vec4f(turned*length(open.xyz)*inverseSqrt(max(1e-8,dot(turned,turned))),open.w);
     }
     else if material==23. || material==25. || material==29. {finish=tailored(open,actor);}
+    else if material==28. {
+        finish=open;
+        // Coat and hat share one dye, the scarf and the umbrella another.
+        let stuff=u32(round(open.w*127.));
+        let bone=skin[actor*46u+select(0u,1u,stuff==5u || stuff==8u)];
+        tone=vec3f(bone[0].w,bone[1].w,bone[2].w);
+    }
     var worn=select(0.,f.fabric.x,actor==0u && ids.x==39u);
     // On a face it is how angry it is, or below nothing how frightened.
     if material==20. && uv.x>.77 {worn=dot(feeling(actor),vec2f(1.,-1.));}
