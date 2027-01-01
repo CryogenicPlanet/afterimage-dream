@@ -485,6 +485,21 @@ fn redwood(v:Varying,base:vec3f,n:vec3f,pixel:f32)->vec3f{
     return evening(base,n)*light+luster+reflected*.51;
 }
 
+// The rim lies behind the last hills. Keep it there as the valley rises.
+// Only a returning tail can overhang the hotel. Project its centre line
+// (bendPoint at height zero) so everything above a footprint fades together.
+fn valley_edge(p:vec2f)->f32 {
+    let rim=smoothstep(610.,690.,max(abs(p.x),abs(p.y)));
+    let back=2.*f.hinge.z*f.hinge.z-1.; // -cos(turn)
+    if back<=0. {return rim;}
+    let station=dot(p,f.bend.xy);
+    let tail=station-f.hinge.x-f.hinge.y;
+    let end=f.hinge.x+2.*f.hinge.z*f.hinge.w/f.bend.z;
+    // Leave at least 14 m of scenery beyond WALK_LIMIT even on tight turns.
+    let past=min(tail*back-end,station-91.);
+    return max(rim,smoothstep(14.,60.,past));
+}
+
 // Air settles in the valley. A thin even haze reaches every height, a denser
 // layer lies over the water, and banks of mist drift across the river plain.
 fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
@@ -530,19 +545,16 @@ fn valley_air(v:Varying,lit:vec3f,delta:vec3f,d:f32)->vec3f {
         // Little of it on the mountains, because the sky beside them has none.
         misty+=gas_hue()*haze*town*low*(.35+1.3*drift)*mix(.34,.07,smoothstep(130.,320.,d));
     }
-    return weather_valley_air(misty,delta,d);
+    let fogged=weather_valley_air(misty,delta,d);
+    // Spruces and the mountain train enter here directly, as well as the
+    // terrain, water and town surfaces that come through outdoor_air.
+    let edge=valley_edge(v.intrinsic.xz);
+    if edge<=0. {return fogged;}
+    return mix(fogged,beyond(normalize(delta)),edge);
 }
-// The air between the eye and anything in the valley. The rim of the mesh lies
-// on the valley floor behind the last hills. The tail of a folded map can pass
-// directly over the origin, even when it is beyond the last tile.
 fn outdoor_air(v:Varying,lit:vec3f)->vec3f {
     let delta=v.p-f.eye_time.xyz;
-    let fogged=valley_air(v,lit,delta,length(delta));
-    let extent=max(abs(v.intrinsic.x),abs(v.intrinsic.z));
-    let folded=smoothstep(.001,.012,abs(f.bend.z));
-    let far=mix(smoothstep(610.,690.,extent),smoothstep(105.,151.,extent),folded);
-    if far<=0. {return fogged;}
-    return mix(fogged,beyond(normalize(delta)),far);
+    return valley_air(v,lit,delta,length(delta));
 }
 // Which slopes carry forest. outskirts.rs plants the trees on the skyline by
 // the same rule.
