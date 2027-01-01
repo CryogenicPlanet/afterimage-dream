@@ -15,6 +15,7 @@ mod portraits;
 mod practicals;
 mod rays;
 mod reflections;
+mod reuse;
 mod skylight;
 mod slabs;
 mod spectrum;
@@ -283,9 +284,20 @@ fn instance_may_floor([kind, _, _, style]: [f32; 4], mesh_has_floor: bool) -> bo
     }
 }
 
+// clear_finish() in glass.wgsl, by mesh finish ID.
+fn clear_finish(style: f32) -> bool {
+    matches!(style, 154. | 156.)
+}
+
+// water_finish() in fountain.wgsl, by mesh finish ID.
+fn water_finish(style: f32) -> bool {
+    matches!(style, 115. | 116. | 117. | 120. | 153.)
+}
+
 // A stock chair and a custom design can both be "wood". Exclude the
 // crafted_finish() percentages in scenery/src/material.wgsl, with plenty of
-// room for rounding. Water, glass optics and vehicle paint keep the full shader.
+// room for rounding. Water and lead crystal have their own shaders, and glass optics
+// and vehicle paint keep the full one.
 fn stock_finish([rough, metal, _, style]: [f32; 4]) -> bool {
     if style.fract() != 0.
         || !matches!(
@@ -335,6 +347,8 @@ enum MeshFinish {
     Carpet,
     Crystal,
     GlassPane,
+    Tableware,
+    Water,
     Optical,
 }
 
@@ -342,7 +356,12 @@ impl MeshFinish {
     fn core(self, key: Shape, i: &geometry::Instance) -> bool {
         match self {
             Self::Room { .. } => core_instance(i.params, i.motion),
-            Self::Furnishing | Self::Carpet | Self::Crystal | Self::GlassPane => {
+            Self::Furnishing
+            | Self::Carpet
+            | Self::Crystal
+            | Self::GlassPane
+            | Self::Tableware
+            | Self::Water => {
                 // Flowers inherit a stock finish and only dye it.
                 matches!(key, Shape::Recipe(..) | Shape::Setting(..) | Shape::Flora(_))
                     && i.params == geometry::WHITE.1
@@ -412,6 +431,10 @@ impl MeshFinish {
             AlphaTier::Crystal
         } else if self == Self::GlassPane && self.core(key, i) {
             AlphaTier::Pane
+        } else if self == Self::Tableware && self.core(key, i) {
+            AlphaTier::Tableware
+        } else if self == Self::Water && self.core(key, i) {
+            AlphaTier::Water
         } else if self == Self::Carpet {
             AlphaTier::Full
         } else if self.core(key, i) && !self.floor(i.params) {
@@ -447,7 +470,9 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
     let mut all_carpet_family = true;
     let mut all_crystal = true;
     let mut all_glass_pane = true;
+    let mut any_clear = false;
     let mut optical = true;
+    let mut water = true;
     let mut previous = None;
     for tri in mesh.indices.as_chunks::<3>().0 {
         let [a, b, c] = tri.map(|i| &mesh.vertices[i as usize].params);
@@ -462,12 +487,16 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
             arch &= arch_finish(style);
         }
         optical &= (126.0..=130.0).contains(&style);
+        water &= water_finish(style);
         if furnishing {
-            furnishing =
-                style >= 100. && a == b && a == c && (previous == Some(a) || stock_finish(*a));
+            furnishing = style >= 100.
+                && a == b
+                && a == c
+                && (previous == Some(a) || stock_finish(*a) || clear_finish(style));
             previous = Some(a);
             if furnishing {
                 let s = style as u32;
+                any_clear |= clear_finish(style);
                 any_carpet |= s == 107 || s == 108;
                 all_carpet_family &= s == 102 || s == 107 || s == 108;
                 all_crystal &= s == 122;
@@ -483,8 +512,12 @@ fn classify_mesh(mesh: &Mesh) -> MeshFinish {
         }
     } else if optical {
         MeshFinish::Optical
+    } else if water {
+        MeshFinish::Water
     } else if furnishing {
-        if any_carpet {
+        if any_clear && !any_carpet {
+            MeshFinish::Tableware
+        } else if any_carpet {
             if all_carpet_family {
                 MeshFinish::Carpet
             } else {
@@ -766,6 +799,37 @@ fn optical_alpha_requires_a_uniform_material_family_and_inherited_finish() {
     assert_eq!(classify_mesh(&mesh).alpha(key, &row), AlphaTier::Full);
 }
 
+#[test]
+fn laid_tables_and_water_have_their_own_shaders_until_something_moves_them() {
+    let tier = |styles: [f32; 2], motion: f32| {
+        let mut mesh = Mesh {
+            vertices: vec![geometry::Vertex::zeroed(); 6],
+            indices: (0..6).collect(),
+            ..Default::default()
+        };
+        for (i, v) in mesh.vertices.iter_mut().enumerate() {
+            v.params = [0.62, 0., 0., styles[i / 3]];
+        }
+        let row = geometry::Instance {
+            transform: Mat4::IDENTITY,
+            tint: geometry::WHITE.0,
+            params: geometry::WHITE.1,
+            motion: [0., 0., 0., motion],
+        };
+        classify_mesh(&mesh).alpha(Shape::Recipe("table", 0, 0, true), &row)
+    };
+    assert_eq!(tier([154., 156.], 0.), AlphaTier::Tableware);
+    assert_eq!(tier([100., 154.], 0.), AlphaTier::Tableware);
+    assert_eq!(tier([115., 117.], 0.), AlphaTier::Water);
+    // Glass beside water, a carpet, or a finish that only the full shader knows.
+    for odd in [115., 107., 126.] {
+        assert_eq!(tier([154., odd], 0.), AlphaTier::Full);
+    }
+    for held in [154., 115.] {
+        assert_eq!(tier([held; 2], -7.), AlphaTier::Full);
+    }
+}
+
 struct PreparedGeometry {
     finish: MeshFinish,
     mesh: Mesh,
@@ -851,6 +915,13 @@ impl PreparedGeometry {
         } else {
             None
         };
+        if scene && !alpha {
+            let stride = venue::Pieces::stride(mesh.indices.len() as u32) as usize;
+            mesh.indices.chunks_mut(stride).for_each(reuse::order);
+            for stand_in in &mut mesh.coarse {
+                reuse::order(stand_in);
+            }
+        }
         Self {
             finish,
             design: if is_design {
@@ -1077,6 +1148,8 @@ enum AlphaTier {
     Scorch,
     FireSmoke,
     SurfaceFire,
+    Tableware,
+    Water,
 }
 
 #[derive(Default)]
@@ -2460,7 +2533,7 @@ impl Renderer {
                                             lod_spec.push((first..end, kind));
                                             first = end;
                                         }
-                                        let (mid_idx, mid_ranges) = reflections::simplify_skin(
+                                        let (mut mid_idx, mid_ranges) = reflections::simplify_skin(
                                             &v,
                                             &i,
                                             &lod_spec,
@@ -2473,7 +2546,7 @@ impl Renderer {
                                                 keep_brows: true,
                                             },
                                         );
-                                        let (lod_idx, lod_ranges) = reflections::simplify_skin(
+                                        let (mut lod_idx, lod_ranges) = reflections::simplify_skin(
                                             &v,
                                             &i,
                                             &lod_spec,
@@ -2486,7 +2559,7 @@ impl Renderer {
                                                 keep_brows: false,
                                             },
                                         );
-                                        let (far_idx, far_ranges) = reflections::simplify_skin(
+                                        let (mut far_idx, far_ranges) = reflections::simplify_skin(
                                             &v,
                                             &i,
                                             &lod_spec,
@@ -2531,6 +2604,18 @@ impl Renderer {
                                                 "brow" | "lash" => Finish::Soft,
                                                 _ => Finish::Solid,
                                             };
+                                            if finish == Finish::Solid {
+                                                for (ids, r) in [
+                                                    (&mut i, &range),
+                                                    (&mut mid_idx, &mid_range),
+                                                    (&mut lod_idx, &lod_range),
+                                                    (&mut far_idx, &far_range),
+                                                ] {
+                                                    reuse::order(
+                                                        &mut ids[r.start as usize..r.end as usize],
+                                                    );
+                                                }
+                                            }
                                             if p.kind == "skin" || p.kind == "hair" || finish == Finish::Soft {
                                                 // A face never burns. Its scalp and brows take the colour
                                                 // of its hair.
@@ -4015,7 +4100,7 @@ impl Renderer {
                              portals: &portals::Portals,
                              frustum: &venue::Frustum,
                              ordered: &[usize],
-                             solid_pipe: &gpu::RenderPipeline,
+                             solid_pipe: Option<&gpu::RenderPipeline>,
                              alpha_pipe: &gpu::RenderPipeline,
                              soft: bool,
                              skip_minor: bool,
@@ -4023,7 +4108,7 @@ impl Renderer {
             let view_eye = view.eye_time.truncate();
             let zoom_norm = 1.7675 / view.screen[2].max(0.1);
             let ultra_lod = view.impulse_color.w > 0.5;
-            let unified = std::ptr::eq(solid_pipe, alpha_pipe);
+            let unified = solid_pipe.is_some_and(|p| std::ptr::eq(p, alpha_pipe));
             let mut active_solid: Option<bool> = None;
             if unified {
                 r.set_pipeline(alpha_pipe);
@@ -4049,6 +4134,11 @@ impl Renderer {
                 for part in &model.parts {
                     let skip = if soft { Finish::Solid } else { Finish::Soft };
                     if part.finish == skip || (skip_minor && part.minor) {
+                        continue;
+                    }
+                    let solid = part.solid_opaque && !fading[id];
+                    // A lock of hair has no fringe to leave behind.
+                    if solid_pipe.is_none() && (solid || part.finish == Finish::Frayed) {
                         continue;
                     }
                     let (idx_slot, base_range) = if use_lod {
@@ -4093,9 +4183,8 @@ impl Renderer {
                             continue;
                         }
                     }
-                    let solid = part.solid_opaque && !fading[id];
                     if !unified && active_solid != Some(solid) {
-                        r.set_pipeline(if solid { solid_pipe } else { alpha_pipe });
+                        r.set_pipeline(solid_pipe.filter(|_| solid).unwrap_or(alpha_pipe));
                         active_solid = Some(solid);
                     }
                     let (vertices, material) = self.portraits.dress(id, model, part);
@@ -4132,10 +4221,11 @@ impl Renderer {
                     .outfit
                     .as_ref()
                     .filter(|_| !soft && worn[id] != [false; PIECES])
+                    .filter(|_| fading[id] || solid_pipe.is_some())
                     .filter(seen)
                 {
                     if !unified {
-                        r.set_pipeline(if fading[id] { alpha_pipe } else { solid_pipe });
+                        r.set_pipeline(solid_pipe.filter(|_| !fading[id]).unwrap_or(alpha_pipe));
                         active_solid = Some(!fading[id]);
                     }
                     r.set_bind_group(1, &outfit.material, &[]);
@@ -4143,8 +4233,65 @@ impl Renderer {
                 }
             }
         };
+        // Depth of the stage, with the strides since the last frame and the polish of
+        // the room beside it. The vertices weigh far more than the pixels here, so all
+        // of it takes a single trip through them.
+        let p = &self.pipelines;
+        let stage_depth = |cmd: &mut gpu::CommandEncoder,
+                           times: &mut gpu_profile::Passes,
+                           t: &Targets,
+                           view: &Frame,
+                           frustum: &venue::Frustum,
+                           ordered: &[usize]| {
+            let mut z = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
+                label: Some("Stage depth"),
+                timestamp_writes: times.render("stage_z"),
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view: &t.stride,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: gpu::Operations {
+                        // Out of range: follow the depth buffer instead.
+                        load: gpu::LoadOp::Clear(gpu::Color {
+                            r: 9.,
+                            ..gpu::Color::BLACK
+                        }),
+                        store: gpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.),
+                        store: gpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            z.set_bind_group(0, &self.common[STAGE], &[]);
+            z.set_bind_group(1, &t.blank, &[]);
+            // The room comes after the town, and keeps its polish where they touch.
+            z.set_pipeline(&p.still);
+            self.horizon.draw_depth(&mut z, frustum, false);
+            // Only rays ask for the polish.
+            let room: &gpu::RenderPipeline = if view.mood.z > 0. { &p.gloss } else { &p.still };
+            for batch in [&self.room, &self.foreground] {
+                batch.depth_prepass(&mut z, &self.meshes, frustum, None, room, room);
+            }
+            // Fringes stride along, but leave their depth to the colour pass.
+            for (solid, alpha) in [
+                (Some(&p.skin_stride_solid), &p.skin_stride_core),
+                (None, &p.skin_stride),
+            ] {
+                draw_cast_for(
+                    &mut z, STAGE, view, &t.portals, frustum, ordered, solid, alpha, false, false,
+                    false,
+                );
+            }
+        };
         // When ray tracing is active and no portal pass shares `t.depth`, run
-        // stage_z -> stride -> rays.cast() BEFORE shadow and floor reflection
+        // stage_z -> rays.cast() BEFORE shadow and floor reflection
         // passes so Metal can overlap RT/compute work with shadow/floor raster
         // (passes 0..STAGE bind `untraced` and use `t.reflection_depth`).
         let pre_cast_stage = views[STAGE].mood.z > 0. && !passes.iter().any(|&p| p > STAGE);
@@ -4166,109 +4313,7 @@ impl Renderer {
             if view.collar.w > 0. && !own.in_own_view(&palette[WEARER], &frustum) {
                 ordered.retain(|&id| id != WEARER);
             }
-            {
-                let mut z = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
-                    label: Some("Stage depth"),
-                    timestamp_writes: times.render("stage_z"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                        view: &t.depth,
-                        depth_ops: Some(gpu::Operations {
-                            load: gpu::LoadOp::Clear(1.),
-                            store: gpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    ..Default::default()
-                });
-                z.set_bind_group(0, &self.common[STAGE], &[]);
-                z.set_bind_group(1, &t.blank, &[]);
-                if self.room.any_covered {
-                    self.room.depth_prepass(
-                        &mut z,
-                        &self.meshes,
-                        &frustum,
-                        None,
-                        &self.pipelines.room_depth_solid,
-                        &self.pipelines.room_depth,
-                    );
-                }
-                if self.foreground.any_covered {
-                    self.foreground.depth_prepass(
-                        &mut z,
-                        &self.meshes,
-                        &frustum,
-                        None,
-                        &self.pipelines.room_depth_solid,
-                        &self.pipelines.room_depth,
-                    );
-                }
-                z.set_pipeline(&self.pipelines.room_depth_solid);
-                self.horizon.draw_depth(&mut z, &frustum, false);
-                draw_cast_for(
-                    &mut z,
-                    STAGE,
-                    view,
-                    &t.portals,
-                    &frustum,
-                    &ordered,
-                    &self.pipelines.skin_depth_solid,
-                    &self.pipelines.skin_depth,
-                    false,
-                    false,
-                    false,
-                );
-            }
-            {
-                let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
-                    label: Some("Strides since the last frame"),
-                    timestamp_writes: times.render("stride"),
-                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                        view: &t.stride,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            // Out of range: follow the depth buffer instead.
-                            load: gpu::LoadOp::Clear(gpu::Color {
-                                r: 9.,
-                                ..gpu::Color::BLACK
-                            }),
-                            store: gpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                        view: &t.depth,
-                        depth_ops: None,
-                        stencil_ops: None,
-                    }),
-                    ..Default::default()
-                });
-                r.set_bind_group(0, &self.common[STAGE], &[]);
-                r.set_bind_group(1, &t.blank, &[]);
-                for batch in [&self.room, &self.foreground] {
-                    batch.depth_prepass(
-                        &mut r,
-                        &self.meshes,
-                        &frustum,
-                        None,
-                        &self.pipelines.gloss,
-                        &self.pipelines.gloss,
-                    );
-                }
-                draw_cast_for(
-                    &mut r,
-                    STAGE,
-                    view,
-                    &t.portals,
-                    &frustum,
-                    &ordered,
-                    &self.pipelines.skin_stride_solid,
-                    &self.pipelines.skin_stride,
-                    false,
-                    false,
-                    false,
-                );
-            }
+            stage_depth(&mut cmd, &mut times, t, view, &frustum, &ordered);
             if let Some(rays) = rays.as_mut() {
                 rays.cast(
                     &mut cmd,
@@ -4450,6 +4495,8 @@ impl Renderer {
                         p.scorch_alpha.get(),
                         p.fire_smoke_alpha.get(),
                         p.surface_fire_alpha.get(),
+                        p.tableware_alpha[lit].get(),
+                        p.water_alpha[lit].get(),
                     ];
                     batch.colour_alpha(&mut r, &self.meshes, &frustum, None, pipes);
                 }
@@ -4548,8 +4595,17 @@ impl Renderer {
                              skip_minor: bool,
                              use_lod: bool| {
                 draw_cast_for(
-                    r, pass, view, &t.portals, &frustum, &ordered, solid_pipe, alpha_pipe, soft,
-                    skip_minor, use_lod,
+                    r,
+                    pass,
+                    view,
+                    &t.portals,
+                    &frustum,
+                    &ordered,
+                    Some(solid_pipe),
+                    alpha_pipe,
+                    soft,
+                    skip_minor,
+                    use_lod,
                 );
             };
             // Run the depth prepass in its own depth-only render pass so TBDR
@@ -4564,14 +4620,13 @@ impl Renderer {
             };
             let has_prepass =
                 pass == 2 || self.room.any_covered || self.foreground.any_covered || stage;
-            if has_prepass && !(stage && pre_cast_stage) {
+            if has_prepass && !stage {
                 let mut z = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
-                    label: Some(if stage { "Stage depth" } else { "Floor depth" }),
+                    label: Some("Floor depth"),
                     timestamp_writes: times.render(match pass {
                         0 => "floor_z",
                         1 => "mirror_z",
                         2 => "waterline_z",
-                        STAGE => "stage_z",
                         _ => "portal_z",
                     }),
                     color_attachments: &[],
@@ -4616,77 +4671,24 @@ impl Renderer {
                             );
                         }
                     }
-                    if stage || floor_only || pass == 1 {
-                        z.set_pipeline(if stage {
-                            &self.pipelines.room_depth_solid
-                        } else {
-                            &self.pipelines.room_depth
-                        });
-                        self.horizon.draw_depth(&mut z, &frustum, pass < STAGE);
+                    if floor_only || pass == 1 {
+                        z.set_pipeline(&self.pipelines.room_depth);
+                        self.horizon.draw_depth(&mut z, &frustum, true);
                     }
-                    if stage || floor_only {
+                    if floor_only {
                         draw_cast(
                             &mut z,
-                            if stage {
-                                &self.pipelines.skin_depth_solid
-                            } else {
-                                &self.pipelines.skin_depth_clipped
-                            },
+                            &self.pipelines.skin_depth_clipped,
                             &self.pipelines.skin_depth,
                             false,
-                            floor_only,
-                            floor_only,
+                            true,
+                            true,
                         );
                     }
                 }
             }
             if stage && !pre_cast_stage {
-                let mut r = cmd.begin_render_pass(&gpu::RenderPassDescriptor {
-                    label: Some("Strides since the last frame"),
-                    timestamp_writes: times.render("stride"),
-                    color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                        view: &t.stride,
-                        resolve_target: None,
-                        depth_slice: None,
-                        ops: gpu::Operations {
-                            // Out of range: follow the depth buffer instead.
-                            load: gpu::LoadOp::Clear(gpu::Color {
-                                r: 9.,
-                                ..gpu::Color::BLACK
-                            }),
-                            store: gpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
-                        view: &t.depth,
-                        depth_ops: None,
-                        stencil_ops: None,
-                    }),
-                    ..Default::default()
-                });
-                r.set_bind_group(0, &self.common[pass], &[]);
-                if view.mood.z > 0. {
-                    r.set_bind_group(1, &t.blank, &[]);
-                    for batch in [&self.room, &self.foreground] {
-                        batch.depth_prepass(
-                            &mut r,
-                            &self.meshes,
-                            &frustum,
-                            None,
-                            &self.pipelines.gloss,
-                            &self.pipelines.gloss,
-                        );
-                    }
-                }
-                draw_cast(
-                    &mut r,
-                    &self.pipelines.skin_stride_solid,
-                    &self.pipelines.skin_stride,
-                    false,
-                    false,
-                    false,
-                );
-                drop(r);
+                stage_depth(&mut cmd, &mut times, t, view, &frustum, &ordered);
                 if let Some(rays) = rays.as_mut().filter(|_| view.mood.z > 0.) {
                     rays.cast(
                         &mut cmd,
@@ -4894,7 +4896,7 @@ impl Renderer {
                 }
             }
             r.set_bind_group(1, glass, &[]);
-            let alpha_pipes: [&gpu::RenderPipeline; 10] = [
+            let alpha_pipes: [&gpu::RenderPipeline; 12] = [
                 &self.pipelines.alpha[lit],
                 &self.pipelines.core_alpha[lit],
                 &self.pipelines.optical_alpha[lit],
@@ -4905,6 +4907,8 @@ impl Renderer {
                 &self.pipelines.scorch_alpha,
                 &self.pipelines.fire_smoke_alpha,
                 &self.pipelines.surface_fire_alpha,
+                &self.pipelines.tableware_alpha[lit],
+                &self.pipelines.water_alpha[lit],
             ];
             for batch in [&self.room, &self.foreground] {
                 batch.colour_alpha(&mut r, &self.meshes, &frustum, floor_alpha, alpha_pipes);

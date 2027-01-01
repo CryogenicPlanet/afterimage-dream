@@ -312,6 +312,8 @@ pub(super) struct Rays {
     mirror: gpu::ComputePipeline,
     gather: gpu::ComputePipeline,
     smooth: [gpu::ComputePipeline; PASSES],
+    /// The second and last pass on High, which reaches as far as the third on Ultra.
+    smooth_high: gpu::ComputePipeline,
     canvas: Option<Canvas>,
     room: Option<(u32, u64, u64)>,
     lamps: Option<((u32, u64), bool)>,
@@ -520,7 +522,7 @@ impl Rays {
                 "Gathered light",
                 &[uniform, depth, screen, layers, layers, output],
             ),
-            pipeline::layout(d, "Smoothed light", &[uniform, layers, output]),
+            pipeline::layout(d, "Smoothed light", &[uniform, layers, output, layers]),
             pipeline::layout(
                 d,
                 "Reflections",
@@ -531,10 +533,13 @@ impl Rays {
             ),
         ];
         let module = |label, body: &str| {
-            d.create_shader_module(gpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: gpu::ShaderSource::Wgsl(body.into()),
-            })
+            pipeline::own_shader(
+                d,
+                gpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: gpu::ShaderSource::Wgsl(body.into()),
+                },
+            )
         };
         let casting = module(
             "Rays",
@@ -586,6 +591,10 @@ impl Rays {
                 },
                 cache: None,
             })
+        };
+        let smooth = |reach: i32, last: bool| {
+            let constants = [("REACH", f64::from(reach)), ("LAST", f64::from(last))];
+            compute(&settling, "smooth_light", &layouts[2], &constants)
         };
         let round = sphere();
         let (v, i) = (
@@ -640,14 +649,8 @@ impl Rays {
             trace: compute(&casting, "trace", &layouts[0], &[]),
             mirror: compute(&mirroring, "mirror", &layouts[3], &[]),
             gather: compute(&settling, "gather", &layouts[1], &[]),
-            smooth: std::array::from_fn(|i| {
-                compute(
-                    &settling,
-                    "smooth_light",
-                    &layouts[2],
-                    &[("REACH", f64::from(1 << i))],
-                )
-            }),
+            smooth: std::array::from_fn(|i| smooth(1 << i, i + 1 == PASSES)),
+            smooth_high: smooth(4, true),
             layouts,
             canvas: None,
             room: None,
@@ -969,7 +972,7 @@ impl Rays {
             return false;
         }
         let usage = Tex::TEXTURE_BINDING | Tex::STORAGE_BINDING;
-        let sheet = || layered(d, size, usage);
+        let sheet = |layers| layered(d, size, layers, usage);
         // Mirror history textures are written and copied by compute, never rendered to.
         let image = |format, usage| {
             d.create_texture(&gpu::TextureDescriptor {
@@ -993,11 +996,11 @@ impl Rays {
         let [[mirrored, trail], [past_mirrored, past_trail]] = shown
             .each_ref()
             .map(|t| t.each_ref().map(|t| t.create_view(&Default::default())));
-        let past = [sheet(), sheet()];
-        let work = [sheet(), sheet()];
+        let past = [sheet(4), sheet(4)];
+        let work = [sheet(3), sheet(2)];
         // `trace` writes `work[0]`, `gather` reads it into `past[turn]`, and
         // `smooth[0]` overwrites `work[0]` after `gather` finishes — saving
-        // one full 4-layer HDR history sheet (~25.6 MB at 2263x1414 Ultra).
+        // one full 3-layer HDR history sheet (~19.2 MB at 2263x1414 Ultra).
         let raw = &work[0];
         let camera = frame.as_entire_binding();
         let common = [
@@ -1054,7 +1057,7 @@ impl Rays {
                 pipeline::group(
                     d,
                     &self.layouts[2],
-                    &[camera.clone(), TV(from), TV(&work[pass % 2])],
+                    &[camera.clone(), TV(from), TV(&work[pass % 2]), TV(&past[i])],
                 )
             })
         });
@@ -1142,7 +1145,7 @@ impl Rays {
             );
             run(
                 "smooth",
-                &self.smooth[2],
+                &self.smooth_high,
                 &canvas.smooth[self.turn][1],
                 half,
             );
@@ -1154,15 +1157,15 @@ impl Rays {
     }
 }
 
-/// Four layers: brightness by direction, colour with depth and openness, the
-/// normal with the age of the sample, and its variance.
-fn layered(d: &gpu::Device, [w, h]: [u32; 2], usage: Tex) -> gpu::TextureView {
+/// Traced light in the layers that `rays.wgsl` and `gather.wgsl` describe. Finished
+/// light has two: brightness by direction, and colour with depth and openness.
+fn layered(d: &gpu::Device, [w, h]: [u32; 2], layers: u32, usage: Tex) -> gpu::TextureView {
     d.create_texture(&gpu::TextureDescriptor {
         label: Some("Traced light"),
         size: gpu::Extent3d {
             width: w,
             height: h,
-            depth_or_array_layers: 4,
+            depth_or_array_layers: layers,
         },
         mip_level_count: 1,
         sample_count: 1,
@@ -1181,7 +1184,7 @@ fn layered(d: &gpu::Device, [w, h]: [u32; 2], usage: Tex) -> gpu::TextureView {
 pub(super) fn untraced(d: &gpu::Device) -> [gpu::TextureView; 2] {
     let blank = target(d, 1, 1, pipeline::HDR, Tex::TEXTURE_BINDING);
     [
-        layered(d, [1, 1], Tex::TEXTURE_BINDING),
+        layered(d, [1, 1], 2, Tex::TEXTURE_BINDING),
         blank.create_view(&Default::default()),
     ]
 }

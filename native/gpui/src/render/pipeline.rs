@@ -281,10 +281,11 @@ pub struct Pipelines {
     pub room_depth: RenderPipeline,
     pub room_depth_solid: RenderPipeline,
     pub skin_depth: RenderPipeline,
-    pub skin_depth_solid: RenderPipeline,
     pub skin_depth_clipped: RenderPipeline,
     pub skin_stride: RenderPipeline,
+    pub skin_stride_core: RenderPipeline,
     pub skin_stride_solid: RenderPipeline,
+    pub still: RenderPipeline,
     pub gloss: ReadyPipeline,
     pub temporal: BindGroupLayout,
     pub settle: ComputePipeline,
@@ -302,6 +303,8 @@ pub struct Pipelines {
     pub shadow_decal: ReadyPipeline,
     pub pane_alpha: [ReadyPipeline; 2],
     pub crystal_alpha: ReadyPipeline,
+    pub tableware_alpha: [ReadyPipeline; 2],
+    pub water_alpha: [ReadyPipeline; 2],
     pub flame_alpha: ReadyPipeline,
     pub scorch_alpha: ReadyPipeline,
     pub fire_smoke_alpha: ReadyPipeline,
@@ -425,6 +428,20 @@ pub fn group_from(
         layout: l,
         entries: &entries,
     })
+}
+
+/// Compile WGSL of ours without the counter wgpu adds to every loop, nor on a Mac
+/// the state it keeps for every ray query. They cost an Ultra frame about 0.4 ms.
+pub(super) fn own_shader(d: &wgpu::Device, desc: ShaderModuleDescriptor<'_>) -> wgpu::ShaderModule {
+    let checks = wgpu::ShaderRuntimeChecks {
+        force_loop_bounding: false,
+        ray_query_initialization_tracking: !cfg!(target_os = "macos"),
+        ..wgpu::ShaderRuntimeChecks::checked()
+    };
+    // SAFETY: every loop in these sources ends (a counted `for`, a shrinking bit
+    // mask, or a ray query running out of candidates), and every query is
+    // initialised before it proceeds. Bounds and division checks stay on.
+    unsafe { d.create_shader_module_trusted(desc, checks) }
 }
 
 fn world_source() -> String {
@@ -590,28 +607,37 @@ impl SharedResources {
             return m;
         }
         let source = emit_vertex(self.library(family), vs);
-        let module = Arc::new(self.device.create_shader_module(ShaderModuleDescriptor {
-            label: Some(vs),
-            source: ShaderSource::Wgsl(source.into()),
-        }));
+        let module = Arc::new(own_shader(
+            &self.device,
+            ShaderModuleDescriptor {
+                label: Some(vs),
+                source: ShaderSource::Wgsl(source.into()),
+            },
+        ));
         let mut cache = self.vs_cache.lock().unwrap();
         Arc::clone(cache.entry(key).or_insert(module))
     }
 
     fn fragment_module(&self, spec: PipeSpec) -> ShaderModule {
         let source = emit_fragment(self.library(spec.family), spec);
-        self.device.create_shader_module(ShaderModuleDescriptor {
-            label: Some(spec.fs),
-            source: ShaderSource::Wgsl(source.into()),
-        })
+        own_shader(
+            &self.device,
+            ShaderModuleDescriptor {
+                label: Some(spec.fs),
+                source: ShaderSource::Wgsl(source.into()),
+            },
+        )
     }
 
     fn compute_meter(&self) -> ComputePipeline {
         let source = emit_compute(&self.grading, "meter");
-        let module = self.device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("meter"),
-            source: ShaderSource::Wgsl(source.into()),
-        });
+        let module = own_shader(
+            &self.device,
+            ShaderModuleDescriptor {
+                label: Some("meter"),
+                source: ShaderSource::Wgsl(source.into()),
+            },
+        );
         let layout = self
             .device
             .create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -632,10 +658,13 @@ impl SharedResources {
 
     fn compute_settle(&self) -> ComputePipeline {
         let source = emit_compute(&self.resolve, "settle");
-        let module = self.device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("settle"),
-            source: ShaderSource::Wgsl(source.into()),
-        });
+        let module = own_shader(
+            &self.device,
+            ShaderModuleDescriptor {
+                label: Some("settle"),
+                source: ShaderSource::Wgsl(source.into()),
+            },
+        );
         let layout = self
             .device
             .create_pipeline_layout(&PipelineLayoutDescriptor {
@@ -690,8 +719,6 @@ impl SharedResources {
                 | "coreFloorPixel"
                 | "coreCarpetPixel"
                 | "solidClothPixel"
-                | "solidClothStride"
-                | "roomGloss"
         );
         let vs_mod = self.vertex_module(spec.family, spec.vs);
         let fs_mod = self.fragment_module(spec);
@@ -762,7 +789,10 @@ impl SharedResources {
         let color_target = [Some(ColorTargetState {
             format: if finish {
                 self.output
-            } else if matches!(spec.fs, "clothStride" | "solidClothStride" | "roomGloss") {
+            } else if matches!(
+                spec.fs,
+                "clothStride" | "coreClothStride" | "solidClothStride" | "roomGloss" | "stillDepth"
+            ) {
                 STRIDE
             } else if matches!(
                 spec.fs,
@@ -909,7 +939,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
             ("has_floor", false),
             ("carpet", false),
         ],
-        "coreAlphaPixel" => &[
+        "coreAlphaPixel" | "tablewarePixel" => &[
             ("covered", false),
             ("clip", true),
             ("has_floor", false),
@@ -924,7 +954,7 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
     let is_optical = fs == "opticalPixel";
     let is_specialized_core = matches!(
         fs,
-        "coreArchPixel" | "coreFloorPixel" | "coreCarpetPixel" | "paneAlphaPixel"
+        "coreArchPixel" | "coreFloorPixel" | "coreCarpetPixel" | "paneAlphaPixel" | "waterPixel"
     );
     let is_room = !room_radiance_bools.is_empty() || is_optical || is_specialized_core;
 
@@ -939,7 +969,10 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
         fn_bools.push(("roomFinish", &[("optical", true), ("carpet", false)]));
         fn_u32s.push(("worked_surface", &[("id", 26)]));
     } else if !room_radiance_bools.is_empty() {
-        let no_carpet = matches!(fs, "coreWallPixel" | "coreClippedPixel" | "coreAlphaPixel");
+        let no_carpet = matches!(
+            fs,
+            "coreWallPixel" | "coreClippedPixel" | "coreAlphaPixel" | "tablewarePixel"
+        );
         match (core, no_carpet) {
             (true, true) => {
                 fn_bools.push((
@@ -1046,6 +1079,8 @@ fn emit_world_fragment(lib: &Library, fs: &str, lamps: bool, core: bool) -> Stri
                 fn_u32s.push(("radiance", &[("style", 1)]));
             } else if fs == "paneAlphaPixel" {
                 fn_u32s.push(("radiance", &[("style", 0)]));
+            } else if fs == "waterPixel" {
+                fn_u32s.push(("radiance", &[("style", 100)]));
             }
         } else {
             fn_bools.push((
@@ -1163,7 +1198,13 @@ const ALFA_STRAY: usize = 82;
 const ALFA_PREFILTER: usize = 83;
 const ALFA_GATHER: usize = 84;
 const ALFA_COMPOSE: usize = 85;
-const RENDER_SPEC_COUNT: usize = 86;
+const SKIN_STRIDE_CORE: usize = 86;
+const STILL: usize = 87;
+const TABLEWARE_ALPHA_0: usize = 88;
+const TABLEWARE_ALPHA_1: usize = 89;
+const WATER_ALPHA_0: usize = 90;
+const WATER_ALPHA_1: usize = 91;
+const RENDER_SPEC_COUNT: usize = 92;
 
 fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize, PipeSpec, bool)> {
     let world_spec = |vs, fs, bindings, vertices, blend, writes, lamps, core| PipeSpec {
@@ -1274,6 +1315,12 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
             alpha_spec("crystalAlphaPixel", false, true),
             true,
         ),
+        (
+            TABLEWARE_ALPHA_0,
+            alpha_spec("tablewarePixel", false, true),
+            true,
+        ),
+        (WATER_ALPHA_0, alpha_spec("waterPixel", false, true), true),
         (
             OPTICAL_ALPHA_0,
             alpha_spec("opticalPixel", false, false),
@@ -1433,7 +1480,35 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
                 BindingKind::Wardrobe,
                 VertexKind::Actors,
                 None,
+                true,
                 false,
+                false,
+            ),
+            true,
+        ),
+        (
+            SKIN_STRIDE_CORE,
+            world_spec(
+                "personStride",
+                "coreClothStride",
+                BindingKind::Wardrobe,
+                VertexKind::Actors,
+                None,
+                true,
+                false,
+                false,
+            ),
+            true,
+        ),
+        (
+            STILL,
+            world_spec(
+                "building",
+                "stillDepth",
+                BindingKind::Walls,
+                VertexKind::Buildings,
+                None,
+                true,
                 false,
                 false,
             ),
@@ -1447,7 +1522,7 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
                 BindingKind::Walls,
                 VertexKind::Buildings,
                 None,
-                false,
+                true,
                 false,
                 false,
             ),
@@ -1601,6 +1676,12 @@ fn render_spec_catalog(has_refl: bool, has_rt: bool, ultra: bool) -> Vec<(usize,
             alpha_spec("paneAlphaPixel", true, true),
             false,
         ),
+        (
+            TABLEWARE_ALPHA_1,
+            alpha_spec("tablewarePixel", true, true),
+            false,
+        ),
+        (WATER_ALPHA_1, alpha_spec("waterPixel", true, true), false),
         (SKIN_1, costume("clothPixel", None, true, true), false),
         (
             SKIN_SOLID_1,
@@ -2039,50 +2120,10 @@ impl Pipelines {
             })
         };
 
-        let build_skin_depth_solid = || {
-            let wardrobe = [Some(&common), Some(&cloth)];
-            let layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("skinDepthSolid"),
-                bind_group_layouts: &wardrobe,
-                immediate_size: 0,
-            });
-            let actors = [Some(VertexBufferLayout {
-                array_stride: size_of::<SkinVertex>() as u64,
-                step_mode: VertexStepMode::Vertex,
-                attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x4,4=>Uint8x4,5=>Snorm8x4],
-            })];
-            let vs_mod = shared.vertex_module(Family::World, "person");
-            d.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("skinDepthSolid"),
-                layout: Some(&layout),
-                vertex: VertexState {
-                    module: &vs_mod,
-                    entry_point: Some("person"),
-                    buffers: &actors,
-                    compilation_options: Default::default(),
-                },
-                primitive: PrimitiveState::default(),
-                depth_stencil: Some(DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(CompareFunction::LessEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: MultisampleState::default(),
-                fragment: None,
-                multiview_mask: None,
-                cache: cache.as_ref().map(|c| &c.cache),
-            })
-        };
-
         let scope = d.push_error_scope(ErrorFilter::Validation);
         let (
             fg_built,
-            (
-                (cast_shadow, object_shadow),
-                (valley_shadow, ((room_depth_solid, skin_depth_solid), (meter, settle))),
-            ),
+            ((cast_shadow, object_shadow), (valley_shadow, (room_depth_solid, (meter, settle)))),
         ) = rayon::join(
             || {
                 fg_specs
@@ -2109,15 +2150,12 @@ impl Pipelines {
                                 )
                             },
                             || {
-                                rayon::join(
-                                    || rayon::join(build_room_depth_solid, build_skin_depth_solid),
-                                    || {
-                                        rayon::join(
-                                            || shared.compute_meter(),
-                                            || shared.compute_settle(),
-                                        )
-                                    },
-                                )
+                                rayon::join(build_room_depth_solid, || {
+                                    rayon::join(
+                                        || shared.compute_meter(),
+                                        || shared.compute_settle(),
+                                    )
+                                })
                             },
                         )
                     },
@@ -2154,6 +2192,10 @@ impl Pipelines {
         let skin_stride_solid = direct[SKIN_STRIDE_SOLID]
             .take()
             .expect("foreground pipeline");
+        let skin_stride_core = direct[SKIN_STRIDE_CORE]
+            .take()
+            .expect("foreground pipeline");
+        let still = direct[STILL].take().expect("foreground pipeline");
         let sky = direct[SKY].take().expect("foreground pipeline");
         let particles = direct[PARTICLES].take().expect("foreground pipeline");
         let optical = [
@@ -2196,10 +2238,11 @@ impl Pipelines {
             room_depth,
             room_depth_solid,
             skin_depth,
-            skin_depth_solid,
             skin_depth_clipped,
             skin_stride,
+            skin_stride_core,
             skin_stride_solid,
+            still,
             gloss: take_ready(GLOSS),
             temporal,
             settle,
@@ -2220,6 +2263,8 @@ impl Pipelines {
             shadow_decal: take_ready(SHADOW_DECAL),
             pane_alpha: [take_ready(PANE_ALPHA_0), take_ready(PANE_ALPHA_1)],
             crystal_alpha: take_ready(CRYSTAL_ALPHA),
+            tableware_alpha: [take_ready(TABLEWARE_ALPHA_0), take_ready(TABLEWARE_ALPHA_1)],
+            water_alpha: [take_ready(WATER_ALPHA_0), take_ready(WATER_ALPHA_1)],
             flame_alpha: take_ready(FLAME_ALPHA),
             scorch_alpha: take_ready(SCORCH_ALPHA),
             fire_smoke_alpha: take_ready(FIRE_SMOKE_ALPHA),
@@ -2457,6 +2502,16 @@ mod tests {
         assert!(!crystal_alpha.contains("fn radiance("));
         assert!(!crystal_alpha.contains("fn incident("));
         assert!(!crystal_alpha.contains("fn interior("));
+
+        let tableware = emit_world_fragment(&lib, "tablewarePixel", false, true);
+        assert!(tableware.contains("fn crystal_surface("));
+        assert!(!tableware.contains("fn water_surface("));
+        assert!(!tableware.contains("fn worked_surface("));
+
+        let water = emit_world_fragment(&lib, "waterPixel", false, true);
+        assert!(water.contains("fn curtain_surface("));
+        assert!(!water.contains("fn crystal_surface("));
+        assert!(!water.contains("fn roomFinish("));
 
         for (name, max_bytes) in [
             ("flameAlphaPixel", 22000usize),

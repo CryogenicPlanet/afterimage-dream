@@ -547,17 +547,25 @@ fn dissolved(clip:vec4f,actor:f32)->bool {
     let was=f.before*vec4f((m*vec4f(pos,1.)-now*vec4f(pos,1.)).xyz+v.p,1.);
     return Stride(v.clip,uv,v.p,steady(v.clip).xyw,was.xyw,v.n,select(0.,wearer_mark(actor),cloth.params.w==23.),v.intrinsic.z);
 }
+fn strode(v:Stride)->vec4f {
+    let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
+    return vec4f(trip,folded(v.n)+vec2f(v.wearer,0.));
+}
+// Everything that shows of a cut-out cloth. Its fringe leaves the depth alone.
 @fragment fn clothStride(v:Stride)->@location(0) vec4f {
     let hair=cloth.params.w==22.;
     if textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a<select(.31,LOCK_CORE,hair) || clipped(v.p) || dissolved(v.clip,v.veil) {discard;}
-    let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
-    return vec4f(trip,folded(v.n)+vec2f(v.wearer,0.));
+    return strode(v);
 }
-// Prepassed zero-discard stride for opaque Finish::Solid actor parts on stage.
-@fragment fn solidClothStride(v:Stride)->@location(0) vec4f {
-    let trip=clamp((v.now.xy/v.now.z-v.was.xy/max(.001,v.was.z))*vec2f(.5,-.5),vec2f(-2.),vec2f(2.));
-    return vec4f(trip,folded(v.n)+vec2f(v.wearer,0.));
+// Its solid part, which writes depth. The same texels as in clothDepth.
+@fragment fn coreClothStride(v:Stride)->@location(0) vec4f {
+    if !solid_cloth(v.uv) || clipped(v.p) || dissolved(v.clip,v.veil) {discard;}
+    return strode(v);
 }
+// Opaque Finish::Solid parts, with nothing to discard on stage.
+@fragment fn solidClothStride(v:Stride)->@location(0) vec4f {return strode(v);}
+// What has no polish and stands still: settle and the rays follow the depth buffer.
+@fragment fn stillDepth()->@location(0) vec4f {return vec4f(9.,0.,0.,0.);}
 // A dress tells the rays who wears it by shifting its normal, which spans less
 // than two, to one of seven places. `marked` in rays.wgsl takes it off again.
 fn wearer_mark(actor:u32)->f32 {
@@ -1201,7 +1209,7 @@ fn clipped(p:vec3f)->bool {
 }
 // For the rays: where a surface faces, and how rough it is behind a 9 that
 // tells it from the stride of a person. The floor has a mirror of its own.
-// Runs only on stage (never clipped) with CompareFunction::Equal against stage_z.
+// Runs only on stage, which is never clipped, and lays down the depth as well.
 @fragment fn roomGloss(v:Varying)->@location(0) vec4f {
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     if is_car_paint(u32(round(v.params.w)),v.params) {return car_gloss_coat(v,pixel);}
@@ -1227,6 +1235,35 @@ fn clipped(p:vec3f)->bool {
 @fragment fn coreAlphaPixel(v:Varying)->@location(0) vec4f{
     let pixel=max(length(dpdx(v.p)),length(dpdy(v.p)));
     return glaze(v,roomRadiance(v,false,true,false,false),pixel);
+}
+
+// Specialized shader for the glass on a laid table: lead crystal, the light it gathers
+// on the cloth, and the stock finishes that share its mesh.
+@fragment fn tablewarePixel(v:Varying)->@location(0) vec4f{
+    let dp=dpdx(v.p);let dq=dpdy(v.p);
+    let chart_u=dpdx(v.uv);let chart_v=dpdy(v.uv);
+    let dlx=dpdx(v.local);let dly=dpdy(v.local);
+    let turn=length(dpdxCoarse(v.n))+length(dpdyCoarse(v.n));
+    let pixel=max(length(dp),length(dq));
+    let id=u32(round(v.params.w))-100u;
+    if clear_finish(id) {
+        if clipped(v.p) {discard;}
+        let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
+        return glaze(v,clear_surface(id,v,normalize(v.n),outside,dp,dq,chart_u,chart_v,dlx,dly,turn),pixel);
+    }
+    return glaze(v,roomRadiance(v,false,true,false,false),pixel);
+}
+
+// Specialized water shader (styles 115..=117, 120 and 153). All water hands `radiance`
+// the same bare face of style 100.
+@fragment fn waterPixel(v:Varying)->@location(0) vec4f{
+    let dp=dpdx(v.p);let dq=dpdy(v.p);
+    let dlx=dpdx(v.local);let dly=dpdy(v.local);
+    let pixel=max(length(dp),length(dq));
+    if clipped(v.p) {discard;}
+    let base=pow(max(v.tint.rgb,vec3f(0.)),vec3f(2.2));
+    let outside=all(v.p.xz>f.open_air.xy) && all(v.p.xz<f.open_air.zw);
+    return glaze(v,water_surface(u32(round(v.params.w))-100u,v,normalize(v.n),base,outside,dp,dq,dlx,dly,pixel),pixel);
 }
 
 // Specialized prepassed architecture shader (styles 0,2,4,5,7,8,10,12..=19):

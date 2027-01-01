@@ -438,7 +438,11 @@ pub(super) fn simplify_mesh_stand_ins(
         }
         return (35. * 0.006, levels);
     }
-    if let Some(l2) = simplify_mesh_impl(vertices, indices, 4_500, &[0.017], 0.75, 0.65, true) {
+    // Blended triangles in one tile shade one after another, so tulle fallen in a
+    // heap holds up the whole frame until its folds are about two pixels wide.
+    let tulle = vertices.iter().all(|v| v.params[3] == 151.);
+    let cell = if tulle { 0.03 } else { 0.017 };
+    if let Some(l2) = simplify_mesh_impl(vertices, indices, 4_500, &[cell], 0.75, 0.65, !tulle) {
         levels.push(l2);
         // Scale feature to 35x the 17 mm cell so the single level activates at
         // ~17.7 m (~0.6 px half-cell error at 42 px) rather than 6.25 m.

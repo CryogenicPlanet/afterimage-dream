@@ -216,6 +216,30 @@ impl PortalDef {
     }
 }
 
+/// Where the ballroom's walls let light through, each with room to spare: the
+/// garden arch with the silk over it, three doorways and the clerestories.
+fn ballroom_openings(
+    partition_closed: bool,
+    reflected_floor: bool,
+) -> impl Iterator<Item = (Vec3, Vec3)> {
+    // A floor outside shows in the polish as far below as its opening is tall.
+    let y_lo = |h: f32| if reflected_floor { -h } else { -0.15 };
+    let (top, wing, north) = (7.9, 3.75, 4.35);
+    [
+        (Vec3::new(-4.1, y_lo(top), -8.), Vec3::new(4.1, top, -8.)),
+        (Vec3::new(-10.2, north, -8.), Vec3::new(-wing, top, -8.)),
+        (Vec3::new(wing, north, -8.), Vec3::new(10.2, top, -8.)),
+        (Vec3::new(-10.2, 5.1, 9.), Vec3::new(10.2, top, 9.)),
+        (Vec3::new(-10., 5.1, -8.2), Vec3::new(-10., top, 9.2)),
+        (Vec3::new(10., 5.1, -8.2), Vec3::new(10., top, 9.2)),
+        (Vec3::new(-10., y_lo(3.8), -2.4), Vec3::new(-10., 3.8, 2.4)),
+        (Vec3::new(10., y_lo(3.8), -2.4), Vec3::new(10., 3.8, 2.4)),
+        (Vec3::new(-3.4, y_lo(3.4), 9.), Vec3::new(3.4, 3.4, 9.)),
+    ]
+    .into_iter()
+    .take(if partition_closed { 8 } else { 9 })
+}
+
 pub(super) struct Frustum {
     pub(super) planes: [Vec4; 7],
     pub(super) bend: Bend,
@@ -223,6 +247,8 @@ pub(super) struct Frustum {
     focal_pixels: f32,
     ndc_step: Vec2,
     zones: [ZoneVis; 6],
+    /// Openings of the ballroom shell in sight of an eye inside it, if it has one.
+    openings: Option<Vec<[Vec4; 5]>>,
 }
 impl Frustum {
     pub fn new(view: &Frame, window: Option<[u32; 4]>) -> Self {
@@ -256,6 +282,7 @@ impl Frustum {
             focal_pixels: view.screen[1] * view.screen[2] * 0.5,
             ndc_step: Vec2::new(1. / view.screen[0].max(1.), 1. / view.screen[1].max(1.)),
             zones: [ZoneVis::Open; 6],
+            openings: None,
         }
     }
 
@@ -401,7 +428,31 @@ impl Frustum {
             }
         }
         f.zones = vis;
+        if start == Zone::Ballroom {
+            f.openings = ballroom_openings(partition_closed, reflected_floor)
+                .filter_map(|(lo, hi)| {
+                    PortalDef {
+                        a: Zone::Ballroom,
+                        b: Zone::Shared,
+                        lo,
+                        hi,
+                    }
+                    .clip_planes(eye, cam_planes)
+                })
+                .collect();
+        }
         f
+    }
+
+    /// From inside the ballroom, whatever is wholly outside its shell shows only
+    /// through an opening. Anything reaching into the shell is left alone.
+    fn in_an_opening(&self, b: Bounds) -> bool {
+        let Some(openings) = &self.openings else {
+            return true;
+        };
+        let (lo, hi) = (b.center - b.extent, b.center + b.extent);
+        let outside = lo.x > 10.35 || hi.x < -10.35 || lo.z > 9.35 || hi.z < -8.35 || lo.y > 8.1;
+        !outside || openings.iter().any(|planes| b.intersects(planes))
     }
 
     pub(super) fn sees_zone(&self, zone: Zone, b: Bounds) -> bool {
@@ -449,6 +500,7 @@ impl Frustum {
             focal_pixels: f32::MAX,
             ndc_step: Vec2::ZERO,
             zones: [ZoneVis::Open; 6],
+            openings: None,
         }
     }
 
@@ -456,7 +508,7 @@ impl Frustum {
         if self.bend.bend[2] != 0. {
             (b.center, b.extent) = self.bend.bounds(b.center, b.extent);
         }
-        b.intersects(&self.planes)
+        b.intersects(&self.planes) && self.in_an_opening(b)
     }
 
     /// Frustum + north-wall portal test for outdoor horizon tiles/chunks.
@@ -641,7 +693,7 @@ impl Pieces {
         whole.extent.max_element()
     }
 
-    fn stride(n: u32) -> u32 {
+    pub(super) fn stride(n: u32) -> u32 {
         // A long train may span several bays. Leave small props intact.
         if n >= 3 * 12_000 { 3 * 768 } else { n }
     }
@@ -1246,7 +1298,7 @@ impl Instances {
         meshes: &BTreeMap<Shape, Geometry>,
         view: &Frustum,
         floor: Option<FloorFilter>,
-        pipes: [&gpu::RenderPipeline; 10],
+        pipes: [&gpu::RenderPipeline; 12],
     ) {
         let Some(buffer) = &self.buffer else { return };
         if self.alpha_start >= self.draws.len() {
@@ -1710,6 +1762,13 @@ mod tests {
         assert_eq!(zone_of(tall_tree), Zone::Shared);
         assert!(f.sees_zone(zone_of(tall_tree), tall_tree));
 
+        // Outside, only what stands in line with an opening is drawn.
+        assert!(f.sees(point(vec3(0., 1., -12.))));
+        assert!(f.sees(point(vec3(-6., 6.5, -9.))));
+        assert!(!f.sees(point(vec3(-6., 1., -9.))));
+        let across_the_wall = Bounds::new(vec3(-6.5, 0., -9.), vec3(-5.5, 2., -8.));
+        assert!(f.sees(across_the_wall));
+
         // Floor reflection from 01-arrival: Kitchen/Suites/Garage still culled.
         let mut refl = arrival;
         refl.eye_time = vec3(0., -1.63, 7.5).extend(0.);
@@ -1721,13 +1780,17 @@ mod tests {
         assert!(!fr.sees_zone(Zone::Suites, point(vec3(16., 1., 0.))));
         assert!(!fr.sees_zone(Zone::Garage, point(vec3(0., 1., 13.))));
         assert!(fr.sees_zone(Zone::TerraceLow, point(vec3(0., 1., -12.))));
+        assert!(fr.sees(point(vec3(0., 1., -12.))));
+        assert!(!fr.sees(point(vec3(-6., 1., -9.))));
 
         // Looking south at closed vs open garage partition.
         let south = view_at(vec3(0., 1.63, 2.), vec3(0., 1.5, 13.));
         let f_closed = Frustum::with_hotel_portals(&south, None, true, false);
         assert!(!f_closed.sees_zone(Zone::Garage, point(vec3(0., 1., 13.))));
+        assert!(!f_closed.sees(point(vec3(0., 1., 13.))));
         let f_open = Frustum::with_hotel_portals(&south, None, false, false);
         assert!(f_open.sees_zone(Zone::Garage, point(vec3(0., 1., 13.))));
+        assert!(f_open.sees(point(vec3(0., 1., 13.))));
 
         // Standing inside a doorway arch keeps all zones open (no pop).
         let in_arch = view_at(vec3(-10., 1.63, 0.), vec3(-16., 1.5, 0.));
@@ -1741,6 +1804,7 @@ mod tests {
         assert!(ft.sees_zone(Zone::Kitchen, point(vec3(-21., 1., 0.))));
         assert!(ft.sees_zone(Zone::Garage, point(vec3(-21., 1., 13.))));
         assert!(ft.sees_zone(Zone::Ballroom, point(vec3(0., 6., 0.))));
+        assert!(ft.sees(point(vec3(-21., 1., 9.5))));
     }
 
     #[test]

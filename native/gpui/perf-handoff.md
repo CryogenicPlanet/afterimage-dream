@@ -114,6 +114,37 @@ Fewer taps in small ovals would halve the gather, but string lights then break i
 
 On the M4 Max the ballroom on Ultra, `2263 × 1414`, went from 21.9 to 23.1 ms, and from 21.9 to 21.5 with the lens off. Three runs each, with no other copy of the game running but a load of 11 to 15, which is why all three are well above the 17.0 ms in the table above. Still to do: the same on a quiet Mac.
 
+### Sixty frames with the lens on
+
+Ultra and the lens together now fit a 60 Hz frame in the ballroom and, more tightly, in Ada's Archive. Platform 4 does not. GPU time on the M4 Max at `2263 × 1414`, median / p95, builds alternating: six runs each for the ballroom with the lens, three without it, two in the other scenes:
+
+| Scene | Ultra + lens, before | Now | Ultra, before | Now | High, before | Now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ballroom | 17.5 / 19.1 ms | **14.7 / 15.4 ms** | 16.6 / 18.3 ms | 14.0 / 14.6 ms | 14.6 / 16.2 ms | 12.1 / 12.9 ms |
+| The archive, which brings its own lens | 17.5 / 18.4 ms | **15.9 / 16.7 ms** | 17.5 / 18.4 ms | 15.9 / 16.6 ms | 16.1 / 17.1 ms | 14.4 / 15.0 ms |
+| Platform 4 | 21.6 / 22.4 ms | **20.6 / 21.3 ms** | 20.8 / 21.7 ms | 19.9 / 20.7 ms | 17.5 / 18.1 ms | 16.9 / 17.5 ms |
+| Terrace (`--from 0,1.7,-11 --to 0,1.9,-30`) | 9.9 / 10.6 ms | **9.3 / 9.5 ms** | 8.9 / 9.5 ms | 8.4 / 8.7 ms | 7.7 / 8.2 ms | 7.3 / 7.6 ms |
+
+`--bench` itself prints 18.5 ms for the ballroom, down from 21.6, because it waits for the GPU before it starts the next frame. The game lets two frames overlap, so there the GPU time decides.
+
+What it took, in the order it landed, with the ballroom's median / p95 over each frame's best run:
+
+| Step | After it |
+| --- | ---: |
+| Before | 17.1 / 18.6 ms |
+| `stage_z` and `stride` are one pass, so people and furniture go through the vertex shader once less | 16.8 / 18.3 ms |
+| From inside the ballroom, things outside its walls are drawn only if they line up with an opening; hair leaves the fringe pass | 16.3 / 17.6 ms |
+| Triangles sorted so that neighbours share vertices while those are still cached (`reuse.rs`) | 16.0 / 17.4 ms |
+| No loop counters or ray-query state in our own shaders (`own_shader`); far tulle has fewer triangles | 15.1 / 15.9 ms |
+| Light smoothing reads and writes two layers instead of four | 15.0 / 15.9 ms |
+| Tableware and water have their own small shaders instead of the one that can draw everything | 14.7 / 15.0 ms |
+
+- The p95 came from blending. Metal shades overlapping blended triangles in a tile one after another, so a few small heaps of them (fallen tulle, the glasses on a table) held up the whole frame. Look there first when p95 drifts away from the median.
+- Eighteen stills per build differ by 0.014 levels out of 255 on average at most, and no more than 0.011% of pixels by more than 8 levels.
+- Tried without a gain: returning early after `discard` in the land shader, skipping smoke steps outside the smoke, and making `is_ultra()` a constant.
+
+Platform 4 needs 4 ms more. Trees outside cost about 3.0 ms over all views, and the floor reflection 4.5, of which 2.6 is the outdoors drawn a second time in the wet floor. Smoke in `film` costs 1.4 and the second mirror 1.3. Cheaper trees in `vista.wgsl` would be the place to start.
+
 ## Apple M4 Max — Ultra Graphics Mode (December 30, 2026)
 
 Measured on Apple M4 Max (40-core Metal 4 GPU, 48 GiB unified memory) after syncing `0087128`, banking the smooth/grain `crystal_air_at()` split, and adding **`Preset::Ultra` / `Quality::Ultra`**.

@@ -678,10 +678,12 @@ fn worn_street(uv:vec2f,stuff:u32,dye:vec3f,pixel:f32)->vec4f {
 }
 // Seed depth only for fully opaque texels. Leave the entire fringe and
 // its strand-dependent coverage to the original colour pass below.
-@fragment fn clothDepth(v:Varying){
+fn solid_cloth(uv:vec2f)->bool {
     let hair=cloth.params.w==22.;
-    let alpha=textureSample(albedo,tiles,select(v.uv,lock_uv(v.uv),hair)).a;
-    if alpha<select(1.,LOCK_CORE,hair) || clipped(v.p) || dissolved(v.clip,v.intrinsic.z) {discard;}
+    return textureSample(albedo,tiles,select(uv,lock_uv(uv),hair)).a>=select(1.,LOCK_CORE,hair);
+}
+@fragment fn clothDepth(v:Varying){
+    if !solid_cloth(v.uv) || clipped(v.p) || dissolved(v.clip,v.intrinsic.z) {discard;}
 }
 // Clip-only depth pass for opaque Finish::Solid actor parts in reflections.
 @fragment fn clothDepthClipped(v:Varying){
