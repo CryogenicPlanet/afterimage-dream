@@ -686,14 +686,15 @@ impl Head {
     }
 }
 
-/// Replace the fitted cap with grown locks and stain the scalp beneath them.
+/// Replace the fitted cap with grown locks, stain the scalp beneath them
+/// and return the length of the independently drawable face prefix.
 pub fn grow(
     v: &mut Vec<SkinVertex>,
     i: &mut Vec<u16>,
     parts: &mut [Part],
     id: usize,
     height: f32,
-) -> Result<()> {
+) -> Result<usize> {
     let s = style(id);
     let head = Head::new(v, i, parts, height, &s);
     ensure!(!head.scalp.is_empty(), "No scalp on wardrobe {id}");
@@ -719,11 +720,11 @@ pub fn grow(
         strips.swap(k, (r.next() * k as f32) as usize);
     }
     let depth = Depth::of(&strips);
-    let part = parts.iter_mut().rfind(|p| p.kind == "hair");
-    let Some(part) = part else { return Ok(()) };
+    let (part, rest) = parts.split_last_mut().expect("wardrobe parts");
+    ensure!(part.kind == "hair", "No hair on wardrobe {id}");
     let first = i.len() - part.indices;
     i.truncate(first);
-    drop_unused(v, i);
+    let face = drop_unused(v, i, rest);
     let skin = v.len();
     for strip in &strips {
         let base = v.len();
@@ -752,21 +753,39 @@ pub fn grow(
             }
         }
     }
-    Ok(())
+    Ok(face)
 }
 
 /// The hair of the scan, and the legs under a long skirt, take up vertices
 /// that no triangle needs any more.
-fn drop_unused(v: &mut Vec<SkinVertex>, i: &mut [u16]) {
+/// Keep skin (including teeth), eyes, brows and lashes in a single prefix.
+/// A different face then needs no copies of the clothes or hair ribbons and
+/// all LODs still address the same indices.
+fn drop_unused(v: &mut Vec<SkinVertex>, i: &mut [u16], parts: &[Part]) -> usize {
     let mut place = vec![None; v.len()];
     let mut kept = vec![];
-    for k in i {
-        *k = *place[*k as usize].get_or_insert_with(|| {
-            kept.push(v[*k as usize]);
-            (kept.len() - 1) as u16
-        });
+    let mut face = 0;
+    for first in [true, false] {
+        let mut rest = &mut *i;
+        for p in parts {
+            let (own, next) = rest.split_at_mut(p.indices);
+            rest = next;
+            if matches!(p.kind.as_str(), "skin" | "eye" | "brow" | "lash") != first {
+                continue;
+            }
+            for k in own {
+                *k = *place[*k as usize].get_or_insert_with(|| {
+                    kept.push(v[*k as usize]);
+                    (kept.len() - 1) as u16
+                });
+            }
+        }
+        if first {
+            face = kept.len();
+        }
     }
     *v = kept;
+    face
 }
 
 /// How much hair fills each part of the space around the head.

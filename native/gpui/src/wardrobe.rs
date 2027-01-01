@@ -17,6 +17,7 @@ mod fingers;
 mod flinch;
 mod gaze;
 pub mod hair;
+pub(crate) mod identity;
 pub mod momentum;
 mod palms;
 mod pivot;
@@ -36,6 +37,7 @@ pub const BONES: usize = 39;
 pub const PALETTE: usize = BONES + 7;
 const EYES: usize = BONES + 1;
 pub const CAST: usize = 40;
+/// Body, costume and clip family only. Face identity lives in `identity`.
 pub fn model_id(id: usize) -> usize {
     if id < 8 { id } else { 8 + id % 8 }
 }
@@ -642,8 +644,11 @@ impl Wardrobe {
     pub fn actors(&self) -> &[Actor] {
         &self.index.actors[..16]
     }
+    pub(crate) fn eyes(&self, id: usize) -> [Vec3; 2] {
+        self.eyes[model_id(id)]
+    }
     pub fn sample(&self, id: usize, m: &Motion, time: f32, show: Performance) -> Pose {
-        self.sample_at(id, m, time, show, footing(m.pos).max(m.floor))
+        self.sample_at(id, m, time, show, footing(m.pos).max(m.floor), self.eyes(id))
     }
     pub(crate) fn sample_at(
         &self,
@@ -652,6 +657,7 @@ impl Wardrobe {
         time: f32,
         show: Performance,
         support: f32,
+        eyes: [Vec3; 2],
     ) -> Pose {
         use Gesture::*;
         // Reconstruct the interrupted performance while its joints still carry weight.
@@ -1132,9 +1138,8 @@ impl Wardrobe {
         rig.constrain();
         // Track after the entire body has reacted. The upper lid follows a
         // glance on an open eye, without undoing a squint or a closed lid.
-        let eyes = &self.eyes[model_id(id)];
         let skull = rig.world[26] * Mat4::from_translation(-actor.joints[26]);
-        let look = gaze::sample(&skull, eyes, m, time, ph);
+        let look = gaze::sample(&skull, &eyes, m, time, ph);
         for (joint, sign) in [(33, 1.), (34, -1.)] {
             let shut = (-rig.offset[joint].y / 0.0186).clamp(0., 1.);
             let follow = (0.60 * look[0].y * (1. - shut)).max(-lid.min(shut) * (1. - shut));
@@ -1158,7 +1163,7 @@ impl Wardrobe {
             *bone = rig.world[i] * Mat4::from_translation(-actor.joints[i]);
         }
         rig.forearms(&mut bones);
-        let [left, right] = gaze::pose(bones[26], eyes, look);
+        let [left, right] = gaze::pose(bones[26], &eyes, look);
         bones[EYES] = left;
         bones[EYES + 1] = right;
         if first {

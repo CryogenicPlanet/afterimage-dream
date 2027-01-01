@@ -617,7 +617,7 @@ fn pressed(p:vec3f)->vec3f {
 fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:vec4f)->Varying {
     let j=ids+vec4u(actor*46u);
     let m=skin[j.x]*weight.x+skin[j.y]*weight.y+skin[j.z]*weight.z+skin[j.w]*weight.w;
-    let rest=caught_satin(actor,ids.x,pos,uv)+normal*own_bone(actor,uv)+expression(actor,pos,uv);
+    let rest=caught_satin(actor,ids.x,pos,uv)+expression(actor,pos,uv);
     var p=vec4f((m*vec4f(rest,1.)).xyz,1.);
     // The fitted train belongs to the pelvis. Resolve its edge against the
     // actual carpet while the dancer sinks into a step.
@@ -649,7 +649,7 @@ fn figure(actor:u32,pos:vec3f,normal:vec3f,uv:vec2f,weight:vec4f,ids:vec4u,open:
             fabric.y=tear[0].w*smoothstep(-.46,.29,dot(normal,cross(tear[1].xyz,tear[2].xyz)));
         }
     }
-    if material==22. {return lock(m,p.xyz,normal,uv,open,vec4f(hair_tone(tone,actor),cloth.tint.a),pos,fabric);}
+    if material==22. {return lock(m,p.xyz,normal,uv,open,cloth.tint,pos,fabric);}
     // An eye carries its optical axis. The pixel stage rounds the cornea.
     let facing=select(normal,vec3f(0.,0.,1.),material==21.);
     // Skin sends its opening in place of the finish, which clothPixel restores.

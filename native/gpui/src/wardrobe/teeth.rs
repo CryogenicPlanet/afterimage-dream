@@ -10,7 +10,7 @@ const CORNER: Vec2 = vec2(0.9094, 0.5329);
 const SKULL: u8 = 26;
 const JAW: u8 = 38;
 
-pub fn fit(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
+pub fn fit(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) -> Vec3 {
     let mut first = 0;
     for p in parts {
         let last = first + p.indices;
@@ -33,8 +33,9 @@ pub fn fit(v: &mut Vec<SkinVertex>, i: &mut Vec<u16>, parts: &mut [Part]) {
         }
         p.indices += more.len();
         i.splice(last..last, more);
-        first += p.indices;
+        return lips;
     }
+    unreachable!("wardrobe missing skin")
 }
 
 /// One row, from the last tooth on one side to the last on the other. `up` is

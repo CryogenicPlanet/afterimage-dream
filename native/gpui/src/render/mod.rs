@@ -10,6 +10,7 @@ mod gpu_profile;
 mod horizon;
 mod pipeline;
 mod portals;
+mod portraits;
 mod practicals;
 mod rays;
 mod reflections;
@@ -27,7 +28,7 @@ use crate::{
     geometry::{self, Batch, Mesh, Shape},
     stage::{LightPoint, VISITORS, View},
     wardrobe::{
-        CAST, PALETTE, StrikeMesh, Tear, Wardrobe, model_id,
+        CAST, PALETTE, StrikeMesh, Tear, Wardrobe, identity::Head, model_id,
         tulle::{self, Tulle},
         wearer::WEARER,
     },
@@ -159,6 +160,7 @@ struct CastPart {
 /// Where the points of the bride's veil start in the same buffer.
 const VEIL: u64 = 2 * PALETTES;
 struct Model {
+    head: Head,
     joints: venue::Joints,
     grain_joints: venue::Joints,
     strike_mesh: StrikeMesh,
@@ -2226,6 +2228,7 @@ pub struct Renderer {
     suspended_movers: VecDeque<(u32, BTreeMap<Shape, Geometry>)>,
     wardrobe: Wardrobe,
     cast: Vec<Model>,
+    portraits: portraits::Studio,
     rays: Option<rays::Rays>,
     tears: [Tear; CAST],
     echoes: crate::effects::Echoes,
@@ -2317,6 +2320,7 @@ impl Renderer {
             minor: bool,
         }
         struct PreparedActor {
+            head: Head,
             limbs: Vec<rays::Limb>,
             seams: crate::fire::Seams,
             joints: venue::Joints,
@@ -2386,15 +2390,16 @@ impl Renderer {
                                         crate::wardrobe::cloth::crease(
                                             &mut v, &i, &sections, &a.joints,
                                         );
-                                        crate::wardrobe::hair::grow(
+                                        let mouth = crate::wardrobe::teeth::fit(&mut v, &mut i, &mut sections);
+                                        let face = crate::wardrobe::hair::grow(
                                             &mut v,
                                             &mut i,
                                             &mut sections,
                                             id,
                                             a.height,
                                         )?;
-                                        crate::wardrobe::teeth::fit(&mut v, &mut i, &mut sections);
                                         a.fit_forearms(&mut v);
+                                        let head = Head::new(&v[..face], &i, &sections, wardrobe.eyes(id), mouth);
                                         let tulle = (id == 0).then(|| Tulle::new(&v));
                                         let cloud = diffraction::cloud(&v, &i, &sections);
                                         let seams = crate::fire::Seams::fit(&cloud, a.joints[3])
@@ -2488,10 +2493,11 @@ impl Renderer {
                                                 "brow" | "lash" => Finish::Soft,
                                                 _ => Finish::Solid,
                                             };
-                                            if p.kind == "skin" || finish == Finish::Soft {
+                                            if p.kind == "skin" || p.kind == "hair" || finish == Finish::Soft {
                                                 // A face never burns. Its scalp and brows take the colour
                                                 // of its hair.
                                                 fabric[2] = texture::hair_tint(id);
+                                                fabric[3..5].fill([0.; 4]);
                                             }
                                             let material = init(
                                                 &d,
@@ -2531,6 +2537,7 @@ impl Renderer {
                                             });
                                         }
                                         Ok(PreparedActor {
+                                            head,
                                             limbs: rays::limbs(&v, &i, &hues),
                                             seams,
                                             joints: venue::Joints::new(&v),
@@ -2762,6 +2769,7 @@ impl Renderer {
                     })
                     .collect();
                 Model {
+                    head: a.head,
                     limbs: a.limbs,
                     seams: a.seams,
                     joints: a.joints,
@@ -2854,6 +2862,7 @@ impl Renderer {
             suspended_movers: VecDeque::new(),
             wardrobe,
             cast,
+            portraits: portraits::Studio::new(maps),
             rays,
             tears: [Tear::default(); CAST],
             echoes: Default::default(),
@@ -3230,6 +3239,7 @@ impl Renderer {
         } else {
             None
         };
+        self.prepare_portraits(&mut v);
         self.prepare_scene(&v, light_shell);
         self.prepare_water(&v)?;
         let t = &mut self.targets;
@@ -3592,6 +3602,11 @@ impl Renderer {
         } else if v.lens_focus <= 0. {
             self.echoes.clear();
         }
+        let eyes = |id: usize| {
+            self.portraits.slots[id]
+                .as_ref()
+                .map_or_else(|| self.wardrobe.eyes(id), |face| face.eyes)
+        };
         for (id, bones) in palette[..CAST].iter_mut().enumerate() {
             if !v.present[id] {
                 continue;
@@ -3608,7 +3623,10 @@ impl Renderer {
             if !in_frame && !shades(centers[id]) {
                 continue;
             }
-            let mut pose = self.wardrobe.sample(id, &m, v.time, v.show);
+            let support = crate::wardrobe::footing(m.pos).max(m.floor);
+            let mut pose = self
+                .wardrobe
+                .sample_at(id, &m, v.time, v.show, support, eyes(id));
             if v.lens_focus <= 0. {
                 self.momentum
                     .carry(&self.wardrobe, id, &m, v.time, &mut pose);
@@ -3645,7 +3663,7 @@ impl Renderer {
             }
             let mut pose = self
                 .wardrobe
-                .sample_at(id, &m, v.time, Default::default(), m.floor);
+                .sample_at(id, &m, v.time, Default::default(), m.floor, eyes(id));
             self.momentum
                 .carry(&self.wardrobe, id, &m, v.time, &mut pose);
             pose.place_instance(id, &m, m.floor);
@@ -3922,7 +3940,7 @@ impl Renderer {
                 let inside = frustum.contains_skin(bounds);
                 let far = view_eye.distance(centers[id]);
                 let eff_dist = far * zoom_norm;
-                let mut v_bound = false;
+                let mut v_bound = None;
                 let mut active_idx: Option<u8> = None;
                 let i = id as u32;
                 for part in &model.parts {
@@ -3980,9 +3998,10 @@ impl Renderer {
                         });
                         active_solid = Some(part.solid_opaque);
                     }
-                    if !v_bound {
-                        r.set_vertex_buffer(0, model.vertices.slice(..));
-                        v_bound = true;
+                    let (vertices, material) = self.portraits.dress(id, model, part);
+                    if v_bound != Some(vertices) {
+                        r.set_vertex_buffer(0, vertices.slice(..));
+                        v_bound = Some(vertices);
                     }
                     if active_idx != Some(idx_slot) {
                         let idx = match idx_slot {
@@ -3994,7 +4013,7 @@ impl Renderer {
                         r.set_index_buffer(idx.slice(..), gpu::IndexFormat::Uint16);
                         active_idx = Some(idx_slot);
                     }
-                    r.set_bind_group(1, &part.material, &[]);
+                    r.set_bind_group(1, material, &[]);
                     let range = match part.finish {
                         Finish::Frayed if !use_lod => {
                             let far_hair = far / view.screen[2].max(0.1);
@@ -4288,13 +4307,14 @@ impl Renderer {
                 r.set_pipeline(&p.skin[lit]);
                 for &id in visible.iter().filter(|&&id| frustum.sees_skin(posed[id])) {
                     let model = &self.cast[model_id(id)];
-                    r.set_vertex_buffer(0, model.vertices.slice(..));
                     r.set_index_buffer(model.lod_indices.slice(..), gpu::IndexFormat::Uint16);
                     for part in &model.parts {
                         if part.finish == Finish::Soft || part.minor {
                             continue;
                         }
-                        r.set_bind_group(1, &part.material, &[]);
+                        let (vertices, material) = self.portraits.dress(id, model, part);
+                        r.set_vertex_buffer(0, vertices.slice(..));
+                        r.set_bind_group(1, material, &[]);
                         r.draw_indexed(part.lod.clone(), 0, id as u32..id as u32 + 1);
                     }
                 }
