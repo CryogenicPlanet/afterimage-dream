@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 
 #[path = "townlife/meshes.rs"]
 mod meshes;
+use meshes::cars;
 
 const KIND_PERSON: f32 = 1.0;
 const KIND_CAR: f32 = 2.0;
@@ -72,7 +73,7 @@ impl GpuMesh {
 
 struct SharedMeshes {
     person: GpuMesh,
-    car: GpuMesh,
+    cars: [GpuMesh; cars::VARIANTS],
     cyclist: GpuMesh,
     boat: GpuMesh,
     bird: GpuMesh,
@@ -85,7 +86,7 @@ impl SharedMeshes {
     fn new(d: &gpu::Device) -> Self {
         Self {
             person: GpuMesh::upload(d, "Town person", meshes::person_mesh()),
-            car: GpuMesh::upload(d, "Town car", meshes::car_mesh()),
+            cars: cars::car_meshes().map(|m| GpuMesh::upload(d, "Town car", m)),
             cyclist: GpuMesh::upload(d, "Town cyclist", meshes::cyclist_mesh()),
             boat: GpuMesh::upload(d, "Town boat", meshes::boat_mesh()),
             bird: GpuMesh::upload(d, "Town bird", meshes::bird_mesh()),
@@ -169,7 +170,7 @@ pub(super) struct ActiveLife {
     paths: gpu::Buffer,
     group: OnceLock<gpu::BindGroup>,
     people: Option<Bucket>,
-    cars: Option<Bucket>,
+    cars: [Option<Bucket>; cars::VARIANTS],
     cyclists: Option<Bucket>,
     boats: Option<Bucket>,
     birds: Option<Bucket>,
@@ -223,12 +224,16 @@ impl TownLife {
                 &plan.people,
                 bucket_bounds(&plan.people, &path_data, vec3(1.5, 2.5, 1.5)),
             ),
-            cars: Bucket::upload(
-                d,
-                "Town cars",
-                &plan.cars,
-                bucket_bounds(&plan.cars, &path_data, vec3(3.0, 2.0, 3.0)),
-            ),
+            cars: std::array::from_fn(|body| {
+                let rows: Vec<_> = plan
+                    .cars
+                    .iter()
+                    .filter(|car| car.motion[1] as usize == body)
+                    .copied()
+                    .collect();
+                let bounds = bucket_bounds(&rows, &path_data, vec3(3.0, 2.0, 3.0));
+                Bucket::upload(d, "Town cars", &rows, bounds)
+            }),
             cyclists: Bucket::upload(
                 d,
                 "Town cyclists",
@@ -311,7 +316,9 @@ impl TownLife {
             r.draw_indexed(0..mesh.n, 0, 0..b.count);
         };
         draw_bucket(&meshes.person, &active.people);
-        draw_bucket(&meshes.car, &active.cars);
+        for (mesh, cars) in meshes.cars.iter().zip(&active.cars) {
+            draw_bucket(mesh, cars);
+        }
         draw_bucket(&meshes.cyclist, &active.cyclists);
         draw_bucket(&meshes.boat, &active.boats);
         draw_bucket(&meshes.bird, &active.birds);
@@ -806,6 +813,8 @@ fn populate_traffic(
         18.0,
     );
 
+    // No two neighbours share a body.
+    let body = |car: u32| (seed.wrapping_add(car) % cars::VARIANTS as u32) as f32;
     let mut car_id = 0u32;
     let mut bike_id = 0u32;
     for (seg_idx, pts) in road_segs.iter().enumerate() {
@@ -829,22 +838,22 @@ fn populate_traffic(
             let scale = 0.96 + 0.08 * rnd(seed, k + 3);
             let c0 = [span.start as f32, span.count as f32, span.ds, speed];
             let c1 = [s0, 0.0, 0.0, scale];
-            let c2 = [0.30, 0.78 * scale, 2.02 * scale, 0.0];
+            let (wide, long) = (cars::HALF_WIDTH * scale, cars::HALF_LENGTH * scale);
             plan.cars.push(inst(
                 c0,
                 c1,
-                c2,
+                [0.0; 4],
                 [0.0; 4],
                 color,
-                [1.0, 0.84, 0.56, 1.0],
-                [KIND_CAR, 0.0, rnd(seed, k + 4), 1.0],
+                [0.0; 4],
+                [KIND_CAR, body(car_id), rnd(seed, k + 4), 1.0],
             ));
             // Underbody contact shadow
             add_shadow(
                 plan,
                 c0,
                 c1,
-                [0.96 * scale, 2.28 * scale, 0.76, 0.0],
+                [1.30 * wide, 1.30 * long, 0.94, 0.0],
                 [0.0; 4],
                 rnd(seed, k + 5),
             );
@@ -852,7 +861,7 @@ fn populate_traffic(
             plan.glow_quads.push(inst(
                 c0,
                 c1,
-                [0.0, 0.78 * scale, 2.02 * scale, 1.0],
+                [0.0, wide, long, 1.0],
                 [0.0; 4],
                 [1.0, 0.80, 0.48, 1.0],
                 [1.0, 0.14, 0.10, 1.0],
@@ -995,16 +1004,16 @@ fn populate_traffic(
             plan.cars.push(inst(
                 c0,
                 c1,
-                [0.30, 0.78, 2.02, 0.0],
+                [0.0; 4],
                 [0.0; 4],
                 car_palette(rnd(seed, k + 2)),
-                [1.0, 0.84, 0.56, 1.0],
-                [KIND_CAR, 0.0, rnd(seed, k + 3), 1.0],
+                [0.0; 4],
+                [KIND_CAR, body(car_id), rnd(seed, k + 3), 1.0],
             ));
             plan.glow_quads.push(inst(
                 c0,
                 c1,
-                [0.0, 0.78, 2.02, 0.95],
+                [0.0, cars::HALF_WIDTH, cars::HALF_LENGTH, 0.95],
                 [0.0; 4],
                 [1.0, 0.80, 0.48, 1.0],
                 [1.0, 0.14, 0.10, 1.0],

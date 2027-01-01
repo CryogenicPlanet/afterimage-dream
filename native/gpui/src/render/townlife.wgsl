@@ -355,23 +355,17 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
             world_intrinsic = pose.pos + flat_right * lp.x + flat_up * lp.y + flat_fwd * lp.z;
             n_intrinsic = normalize(flat_right * ln.x + flat_up * ln.y + flat_fwd * ln.z);
         } else if kind == TL_CAR {
-            if part == 0u {
+            if part == 0u || part == 7u || rough > 1. {
                 out_color = tint.rgb;
-            } else if part == 2u {
-                let spin = pose.travel / max(0.1, c2.x);
-                lp = rot_x(lp, vec3f(0., 0.30, 1.26), spin);
-                ln = rot_x_n(ln, spin);
-            } else if part == 3u {
-                let spin = pose.travel / max(0.1, c2.x);
-                lp = rot_x(lp, vec3f(0., 0.30, -1.26), spin);
-                ln = rot_x_n(ln, spin);
-            } else if part == 5u {
-                emissive = 16.0;
-                out_color = vec3f(1.0, 0.84, 0.56);
-            } else if part == 6u {
-                emissive = 12.0;
-                out_color = vec3f(1.0, 0.08, 0.06);
             }
+            if part == 2u || part == 3u {
+                let axle = vec3f(0., CAR_ARCH.x, select(-CAR_AXLE, CAR_AXLE, part == 2u));
+                let spin = pose.travel / (CAR_ARCH.x * scale);
+                lp = rot_x(lp, axle, spin);
+                ln = rot_x_n(ln, spin);
+            }
+            // The fragment program needs to know where the car points.
+            emissive = atan2(pose.fwd.x, pose.fwd.z);
             // Subtle cobble-road suspension tremor on the sprung chassis.
             if part != 2u && part != 3u {
                 lp.y += 0.004 * sin(pose.travel * 5.8 + seed * 19.);
@@ -470,7 +464,7 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         world,
         n_bent,
         uv,
-        vec4f(out_color, fade),
+        vec4f(out_color, select(fade, seed, kind == TL_CAR)),
         vec4f(rough, metal, f32(part), f32(kind)),
         pos,
         emissive,
@@ -498,12 +492,396 @@ fn train_forest_cover(intr: vec3f, local_y: f32) -> f32 {
     return saturate(smoothstep(0.28, 0.74, density));
 }
 
+// Town cars. cars.rs builds the same measures and a test there compares them.
+const CAR_WIDE = 0.79;
+const CAR_AXLE = 1.27;
+const CAR_ARCH = vec2f(0.315, 0.372);
+const CAR_BELT = 0.955;
+const CAR_SCUTTLE = 0.93;
+const CAR_SCREEN = vec3f(0.7, 0.27, 0.13);
+const CAR_CABIN = vec2f(0.625, 0.515);
+const CAR_GRILLE = vec3f(0.335, 0.125, 0.575);
+const CAR_HEADLAMP = vec2f(0.745, 0.68);
+const CAR_TAIL_LAMP = vec2f(0.8, 0.655);
+
+fn round_max(a: f32, b: f32, k: f32) -> f32 {
+    let h = max(k - abs(a - b), 0.) / k;
+    return max(a, b) + h * h * k * 0.25;
+}
+
+// The frame of a car in the folded world, and the light around it.
+struct CarView {
+    right: vec3f,
+    up: vec3f,
+    fwd: vec3f,
+    lamps: vec3f,
+    night: f32,
+}
+
+// What lies along a ray from the car: wet road, the shopfronts on one side, the
+// river on the other, roofs and sky. Chrome and lacquer are drawn with this, and
+// so is the street behind the cabin. spread is the angle that one pixel covers.
+fn car_street(v: Varying, c: CarView, ray: vec3f, spread: f32) -> vec3f {
+    let h = dot(ray, c.up);
+    let day = f.air.x;
+    let sky = roof_sky(ray, c.up);
+    // The road under the bumpers lies in the shade of the car.
+    let road = mix(vec3f(0.011, 0.011, 0.016) + c.lamps * 0.045, vec3f(0.17, 0.16, 0.15), day)
+        * mix(1., 0.25, smoothstep(0.05, -0.75, h));
+    let side = dot(ray, c.right);
+    let out = sign(side);
+    let heading = vec2f(sin(v.satin), cos(v.satin));
+    let across = vec2f(heading.y, -heading.x) * out;
+    let open = waterCell(v.intrinsic.xz + across * 9.).x < v.intrinsic.y - v.local.y - 0.9;
+    let run = select(4.6, 42., open) / max(abs(side), 0.04);
+    let y = v.local.y + h * run;
+    let s = dot(v.intrinsic.xz, heading) + dot(ray, c.fwd) * run;
+    let aa = clamp(run * spread, 0.05, 1.6);
+    let bay = floor(s / 3.3);
+    let roofline = select(8.2, 9.5, open) + 1.7 * grain(vec2f(floor(s / 7.), out));
+    // A tall shop window in every bay, and two small ones on each floor above.
+    let shop = vec2f(abs(fract(s / 3.3) - 0.5) * 3.3 - 1.25, abs(y - 1.62) - 0.92);
+    let room = vec2f(fract(s / 1.65) - 0.5, fract((y - 3.1) / 2.9) - 0.42);
+    let pane = vec2f(abs(room.x) * 1.65 - 0.36, abs(room.y) * 2.9 - 0.72);
+    let id = vec2f(floor(s / 1.65), floor((y - 3.1) / 2.9) + 11. * out);
+    let lit_shop = (1. - smoothstep(-aa, aa, max(shop.x, shop.y))) * step(0.22, grain(vec2f(bay, out)));
+    let lit_room = (1. - smoothstep(-aa, aa, max(pane.x, pane.y))) * step(3.1, y) * step(0.56, grain(id));
+    let warm = vec3f(1.0, 0.66, 0.34);
+    let stone = mix(vec3f(0.020, 0.017, 0.022) + c.lamps * 0.10 * exp(-0.25 * abs(y - 2.)), vec3f(0.34, 0.31, 0.27), day);
+    // Goods stand dark along the foot of a shop window. Over the river they are points.
+    let goods = select(1.25 * mix(0.35, 1., smoothstep(0.8, 2.2, y)), 0.12, open);
+    let wall = stone + warm * (lit_shop * goods + lit_room * select(0.42, 0.20, open)) * c.night;
+    var far = mix(wall, sky, smoothstep(-aa, aa, y - roofline));
+    if open {
+        // Under the far quay the same lights lie broken on the water.
+        let river = mix(vec3f(0.016, 0.018, 0.034), vec3f(0.16, 0.22, 0.28), day);
+        far = mix(river + warm * 0.10 * c.night * smoothstep(-2.6, 0., y), far, smoothstep(-aa, aa, y));
+    }
+    let edge = 0.012 + spread;
+    return mix(road, far, smoothstep(-edge, edge, h + select(0.28 / max(run, 1.), 0., open)));
+}
+
+fn car_ellipsoid(p: vec3f, d: vec3f, at: vec3f, half: vec3f) -> f32 {
+    let o = (p - at) / half;
+    let r = d / half;
+    let a = dot(r, r);
+    let b = dot(o, r);
+    let q = b * b - a * (dot(o, o) - 1.);
+    return select(1e3, (-b - sqrt(max(q, 0.))) / a, q > 0. && b < 0.);
+}
+
+// The cabin seen through the glass: two rows of seats, the wheel, whoever is
+// driving, and the street again through the windows on the far side.
+fn car_cabin(v: Varying, c: CarView, d: vec3f, ray: vec3f, roof: f32, seed: f32, spread: f32) -> vec3f {
+    let p = v.local;
+    let inv = 1. / select(d, vec3f(1e-4), abs(d) < vec3f(1e-4));
+    let tail = -1.16;
+    let tx = (sign(d.x) * 0.57 - p.x) * inv.x;
+    let tz = (select(tail, 0.60, d.z > 0.) - p.z) * inv.z;
+    let t_floor = (select(0.50, roof - 0.05, d.y > 0.) - p.y) * inv.y;
+    var t = max(0., min(t_floor, min(tx, tz)));
+    let hit = p + d * t;
+    // Light falls in from above through the glass, so seats are lit on top only.
+    let glow = c.lamps * 0.11 + mix(vec3f(0.010, 0.012, 0.020), vec3f(0.20, 0.22, 0.25), f.air.x);
+    let pane = min(hit.y - CAR_BELT, roof - 0.12 - hit.y);
+    let post = select(abs(hit.z + 0.30) - 0.03, 0.47 - abs(hit.x), tz < tx);
+    var col = mix(vec3f(0.11, 0.085, 0.065) * glow, car_street(v, c, ray, spread + 0.03) * 0.62,
+        smoothstep(-0.01, 0.01, min(pane, post)) * step(t, t_floor - 1e-4));
+    let hide = mix(vec3f(0.30, 0.075, 0.055), vec3f(0.34, 0.25, 0.16), step(0.5, fract(seed * 23.7)));
+    for (var row = 0; row < 2; row++) {
+        // A bench is a box with its top edge rolled over.
+        let at = vec3f(0., 0.735, select(-0.93, -0.17, row == 1));
+        let o = (at - p) * inv;
+        let e = abs(vec3f(0.53, 0.245, 0.075) * inv);
+        let enter = max(o.x - e.x, max(o.y - e.y, o.z - e.z));
+        if enter <= 0. || enter >= min(t, min(o.x + e.x, min(o.y + e.y, o.z + e.z))) { continue; }
+        t = enter;
+        let q = p + d * enter;
+        let pleat = 0.88 + 0.12 * cos(q.x * 62.);
+        col = hide * glow * pleat * (0.25 + 0.55 * smoothstep(0.84, 0.975, q.y));
+    }
+    // The driver sits on the left, often with company.
+    for (var seat = 0; seat < 2; seat++) {
+        if seat == 1 && fract(seed * 13.1) < 0.45 { break; }
+        let x = select(-0.30, 0.31, seat == 1);
+        let coat = mix(vec3f(0.035, 0.04, 0.06), vec3f(0.16, 0.06, 0.05), fract(seed * 7.9 + f32(seat) * 0.37));
+        let body = car_ellipsoid(p, d, vec3f(x, 0.84, 0.02), vec3f(0.205, 0.235, 0.12));
+        let head = car_ellipsoid(p, d, vec3f(x, 1.165, 0.05), vec3f(0.076, 0.108, 0.092));
+        let hat = car_ellipsoid(p, d, vec3f(x, 1.235, 0.04), vec3f(0.088, 0.062, 0.102));
+        let near = min(body, min(head, hat));
+        if near >= t { continue; }
+        t = near;
+        let q = p + d * near;
+        let skin = near == head;
+        let at = select(vec3f(x, 0.86, 0.02), vec3f(x, 1.17, 0.05), near != body);
+        let n = normalize(q - at);
+        let shade = 0.30 + 0.9 * saturate(0.35 * n.y + 0.65 * abs(n.x));
+        col = select(coat, vec3f(0.42, 0.25, 0.17), skin) * glow * shade * 1.5;
+    }
+    // Steering wheel, facing the driver.
+    let tw = (0.36 - p.z) * inv.z;
+    if tw > 0. && tw < t {
+        let q = (p + d * tw).xy - vec2f(-0.30, 0.90);
+        let rim = abs(length(q) - 0.185) - 0.011;
+        let spoke = max(abs(q.y + 0.02) - 0.008, abs(q.x) - 0.18);
+        col = mix(col, vec3f(0.55, 0.50, 0.40) * glow, 1. - smoothstep(-0.003, 0.003, min(rim, spoke)));
+    }
+    return col;
+}
+
+// Standing drops on waxed paint, chrome and glass, as a tilt in the frame of the
+// car. They fade out before they are smaller than a pixel.
+fn car_beads(p: vec3f, n: vec3f, pixel: f32) -> vec4f {
+    let fade = f.storm[0].x * (1. - smoothstep(0.0022, 0.0060, pixel));
+    if fade <= 0.01 { return vec4f(0.); }
+    let a = abs(n);
+    let top = a.y > max(a.x, a.z);
+    let flank = a.x > a.z;
+    let q = select(select(p.xy, p.zy, flank), p.xz, top);
+    var tilt = vec2f(0.);
+    var cover = 0.;
+    for (var layer = 0; layer < 2; layer++) {
+        let size = select(0.021, 0.0105, layer == 1);
+        // On the sides they have run, and stand longer than they are wide.
+        let g = q / size * select(vec2f(1., 0.72), vec2f(1.), top) + f32(layer) * 17.3;
+        let cell = floor(g);
+        let r1 = grain(cell + vec2f(3.1, 9.7));
+        let r2 = grain(cell + vec2f(27.9, 51.3));
+        let o = fract(g) - 0.5 - (vec2f(r1, r2) - 0.5) * 0.44;
+        let radius = 0.12 + 0.20 * fract(r1 * 7.3 + r2 * 3.1);
+        let d = length(o) / radius;
+        if d < 1. && fract(r2 * 11.7) < 0.62 {
+            tilt = o / radius * 0.75;
+            cover = 1. - smoothstep(0.8, 1., d);
+        }
+    }
+    let t = tilt * cover * fade;
+    return vec4f(select(select(vec3f(t, 0.), vec3f(0., t.y, t.x), flank), vec3f(t.x, 0., t.y), top), cover * fade);
+}
+
+// Plate letters on a 3 by 5 grid, read smoothly so that the strokes come out round.
+fn car_plate(uv: vec2f, seed: f32, aa: f32) -> f32 {
+    let q = vec2f(uv.x * 7.6 - 0.3, (uv.y - 0.2) / 0.6);
+    let slot = i32(floor(q.x));
+    let edge = 1. - smoothstep(0.014, 0.014 + aa, abs(max(abs(uv.x - 0.5) - 0.5, (abs(uv.y - 0.5) - 0.5) * 0.24) + 0.018));
+    if slot < 0 || slot == 2 || slot > 6 || q.y < -0.1 || q.y > 1.1 { return edge; }
+    var glyphs = array<u32, 16>(31599u, 11415u, 29671u, 29647u, 23497u, 31183u, 31215u, 29257u,
+        31727u, 31695u, 11245u, 27566u, 31015u, 31012u, 23533u, 24557u);
+    let roll = grain(vec2f(f32(slot) * 7.1 + 3., floor(seed * 4093.)));
+    let id = select(u32(roll * 9.99), 10u + u32(roll * 5.99), slot < 2);
+    let at = vec2f(fract(q.x) * 1.35 - 0.175, 1. - q.y) * vec2f(3., 5.) - 0.5;
+    let cell = floor(at);
+    let k = at - cell;
+    var ink = 0.;
+    for (var i = 0u; i < 4u; i++) {
+        let o = vec2f(f32(i & 1u), f32(i >> 1u));
+        let s = cell + o;
+        if any(s < vec2f(0.)) || s.x > 2. || s.y > 4. { continue; }
+        let bit = f32((glyphs[id] >> (14u - u32(s.y * 3. + s.x))) & 1u);
+        let w = mix(1. - k, k, o);
+        ink += bit * w.x * w.y;
+    }
+    return max(edge, smoothstep(0.5 - 0.1 - aa * 6., 0.5 + 0.1 + aa * 6., ink));
+}
+
+// pixel is the width of a pixel on the car in metres, curve the turn of the
+// normal across it.
+fn car_pixel(v: Varying, part: u32, pixel: f32, curve: f32) -> vec3f {
+    let p = v.local;
+    let x = abs(p.x);
+    let aa = pixel * 0.6;
+    let hub = vec2f(p.y - CAR_ARCH.x, abs(p.z) - CAR_AXLE);
+    if part == 0u && x > 0.45 && dot(hub, hub) < CAR_ARCH.y * CAR_ARCH.y {
+        discard;
+        return vec3f(0.);
+    }
+    // Nothing comes back out of the wheel wells.
+    if part == 1u && v.params.x > 0.9 && v.params.x < 1. { return vec3f(0.0015); }
+    let seed = v.tint.a;
+    let day = f.air.x;
+    let heading = vec3f(sin(v.satin), 0., cos(v.satin));
+    var c: CarView;
+    c.fwd = bendDirection(heading, v.intrinsic);
+    c.up = bendDirection(vec3f(0., 1., 0.), v.intrinsic);
+    c.right = cross(c.up, c.fwd);
+    c.night = 1. - smoothstep(0.20, 0.78, day);
+    let eye = normalize(f.eye_time.xyz - v.p);
+    let turned = normalize(v.n);
+    let n0 = vec3f(dot(turned, c.right), dot(turned, c.up), dot(turned, c.fwd));
+
+    if part == 5u || part == 6u {
+        // Fluted glass over a silvered bowl, and ringed ruby glass.
+        let front = part == 5u;
+        let at = select(CAR_TAIL_LAMP, CAR_HEADLAMP, front);
+        let q = (vec2f(x, p.y) - vec2f(at.x * CAR_WIDE, at.y)) / select(vec2f(0.053, 0.081), vec2f(0.104), front);
+        let r = length(q);
+        let fine = 1. - smoothstep(0.0015, 0.005, pixel);
+        let facing = saturate(dot(eye, c.fwd) * select(-1., 1., front));
+        let gleam = roof_sky(reflect(-eye, turned), c.up) * (0.05 + 0.6 * pow(1. - saturate(dot(turned, eye)), 4.));
+        if front {
+            let flute = 1. - 0.30 * fine * (0.5 + 0.5 * cos(p.x * 520.));
+            let bowl = mix(1.0, 0.45, smoothstep(0.25, 0.95, r)) * flute;
+            // From afar the whole lamp is one bright point.
+            let core = mix(exp(-r * r * 6.), 0.8, smoothstep(0.006, 0.03, pixel));
+            let beam = 0.35 + (1.9 * bowl + 13. * core * facing) * facing * facing;
+            let off = vec3f(0.30, 0.31, 0.32) * (0.3 + 0.7 * bowl) * mix(0.1, 0.9, day);
+            return mix(off, vec3f(1.0, 0.70, 0.36) * beam, c.night) + gleam;
+        }
+        let rings = 1. - 0.45 * fine * (0.5 + 0.5 * cos(r * 26.));
+        let bulb = exp(-dot(q - vec2f(0., -0.1), q - vec2f(0., -0.1)) * 4.5);
+        let ruby = vec3f(1.0, 0.016, 0.012) * (0.55 + 2.6 * bulb) * rings + vec3f(1.0, 0.20, 0.10) * 3.4 * bulb * bulb * bulb;
+        return ruby * mix(0.16, 0.35 + 0.65 * facing, c.night) + gleam;
+    }
+
+    var base = pow(max(v.tint.rgb, vec3f(0.)), vec3f(2.2));
+    var rough = v.params.x;
+    var metal = v.params.y;
+    // Lacquer over the base coat: bodywork, the cabin and the painted wheels.
+    var lacquer = part == 0u || part == 7u || rough > 1.;
+    var glass = false;
+    var bright = 0.;
+    var shut = 0.;
+    var tilt = vec3f(0.);
+    if part == 0u {
+        // Doors, bonnet and boot lid, cut as 7 mm gaps.
+        let doors = v.uv;
+        let lid = v.params.x;
+        let hang = max(0.30 - p.y, p.y - 0.94);
+        let sides = max(hang, 0.44 - x);
+        let front_edge = p.z - 0.63 + 0.05 * smoothstep(0.62, 0.30, p.y);
+        var gap = max(min(abs(front_edge), min(abs(p.z - doors.x), abs(p.z - doors.y))), sides);
+        gap = min(gap, max(abs(p.y - 0.305), max(doors.y - p.z, max(front_edge, 0.44 - x))));
+        let bonnet = mix(0.53, 0.36, saturate((p.z - 0.76) / 0.98));
+        gap = min(gap, max(abs(round_max(x - bonnet, p.z - 1.74, 0.16)), max(0.76 - p.z, 0.72 - p.y)));
+        gap = min(gap, max(abs(p.z - 0.76), x - bonnet));
+        let boot = max(x - 0.44, max(p.z - lid, 0.50 - p.y));
+        gap = min(gap, max(abs(round_max(x - 0.44, max(p.z - lid, 0.50 - p.y), 0.10)), p.z + 1.1));
+        shut = facade_line(gap, 0.0035, aa);
+        // The mouth behind the grille.
+        let mouth = abs(vec2f(x, p.y - CAR_GRILLE.z)) / vec2f(CAR_GRILLE.x, CAR_GRILLE.y * select(0.86, 1., p.y > CAR_GRILLE.z));
+        shut = max(shut, step(1.5, p.z) * (1. - smoothstep(0.94, 1., pow(mouth.x, 2.78) + pow(mouth.y, 2.78))));
+        // One edge of each gap catches light.
+        tilt = vec3f(0., 0.35, 0.) * facade_line(gap - 0.007, 0.0035, aa);
+        // The underside and the sill are never clean.
+        let dirt = (1. - smoothstep(0.24, 0.46, p.y)) * (0.45 + 0.55 * fibres(vec2f(p.z * 3.1, p.y * 7.)));
+        base = mix(base, vec3f(0.045, 0.040, 0.036), dirt * 0.5);
+        shut = max(shut, smoothstep(0.35, 0.75, -n0.y) * (1. - smoothstep(0.26, 0.34, p.y)));
+    } else if part == 7u {
+        let roof = p.y + v.uv.y;
+        let t = (p.y - CAR_SCUTTLE) / (roof - CAR_SCUTTLE);
+        let half = mix(CAR_CABIN.x, CAR_CABIN.y, t);
+        let screen = mix(CAR_SCREEN.x, CAR_SCREEN.y, t);
+        let tall = max(CAR_BELT - p.y, p.y - roof + 0.125);
+        var side = round_max(tall, round_max(p.z - screen + CAR_SCREEN.z + 0.055, 0.17 - v.uv.x, 0.06), 0.06);
+        side = max(side, 0.020 - min(abs(p.z - v.params.x), abs(p.z - v.params.y)));
+        side = max(side, 0.24 - x);
+        let wrap = x / 0.6;
+        var front = round_max(max(CAR_BELT + 0.012 - p.y, p.y - roof + 0.115), x - half + 0.085, 0.07);
+        front = max(front, screen - CAR_SCREEN.z * wrap * wrap - 0.05 - p.z);
+        var rear = round_max(max(CAR_BELT + 0.05 - p.y, p.y - roof + 0.135), x - 0.40, 0.09);
+        rear = max(rear, v.uv.x - 0.12);
+        let d = min(side, min(front, rear));
+        glass = d < 0.;
+        // A black seal, then a bright frame standing proud of the pillar.
+        let seal = facade_line(d - 0.005, 0.005, aa);
+        bright = facade_line(d - 0.018, 0.008, aa);
+        shut = seal * 0.9;
+        lacquer = !glass;
+        if fract(seed * 5.7) > 0.58 {
+            // Some have the roof in another colour, parted at the waist by a moulding.
+            let other = select(vec3f(0.61, 0.53, 0.37), vec3f(0.018, 0.029, 0.043), base.r > 0.33);
+            base = mix(base, other, smoothstep(-aa, aa, p.y - CAR_BELT));
+            bright = max(bright, facade_line(p.y - CAR_BELT, 0.006, aa));
+        }
+        tilt = vec3f(0., 0.5, 0.) * bright * clamp((d - 0.018) / 0.008, -1., 1.);
+    } else if part == 4u && metal > 0.5 {
+        let ink = car_plate(v.uv, seed, clamp(pixel * 3., 0.004, 0.08));
+        base = mix(base, vec3f(0.012, 0.012, 0.016), ink);
+        metal = 0.;
+    } else if part == 2u || part == 3u {
+        let r = length(hub);
+        let wall = facade_line(r - 0.248, 0.017, aa) * step(0.5, fract(seed * 3.7));
+        if r > 0.207 {
+            // Ribs on the tread, mouldings and a white band on the sidewall.
+            base = mix(base, vec3f(0.50, 0.48, 0.43), wall);
+            let rib = facade_line(fract(p.x * 62.) - 0.5, 0.16, aa * 62.) * step(0.302, r);
+            shut = 0.75 * rib;
+            tilt = vec3f(0., hub) * 1.2 * (facade_line(r - 0.281, 0.003, aa) - facade_line(r - 0.226, 0.003, aa));
+        } else if lacquer {
+            // Cooling slots between the rim and the cap.
+            let turn = fract(atan2(hub.x, hub.y) * 1.59155) - 0.5;
+            let slot = length(max(abs(vec2f(turn * r * 0.628, r - 0.166)) - vec2f(0.017, 0.), vec2f(0.))) - 0.0065;
+            shut = 1. - smoothstep(-aa, aa, slot);
+        }
+    }
+
+    let beads = select(vec4f(0.), car_beads(p, n0, pixel), lacquer || glass || metal > 0.5);
+    tilt += beads.xyz;
+    let n = normalize(turned + c.right * tilt.x + c.up * tilt.y + c.fwd * tilt.z);
+    let spread = 2. * curve + 0.35 * beads.w;
+    let ndv = saturate(dot(n, eye));
+    let graze = pow(1. - ndv, 5.);
+    let wet = f.storm[0].x;
+    if lacquer || glass { rough = 0.045; }
+    else if metal <= 0.5 { rough = mix(rough, rough * 0.45, wet); }
+    let f0 = select(select(0.035, 0.055, lacquer || glass), metal, metal > 0.5 && !lacquer && !glass);
+    let light = street_lamps(v, n, eye, max(0.05, rough), f0, true);
+    let reach = length(light.field);
+    c.lamps = lamp_hue * reach * 8.6;
+    let vis = sunlit(v.p, n);
+    let arriving = town_light(light.field, n, c.up, vis, 0.92);
+    let r = reflect(-eye, n);
+    var sun = vec3f(0.);
+    if day > 0. {
+        let h = normalize(eye + f.moon.xyz);
+        sun = key_colour() * pow(saturate(dot(n, h)), mix(380., 24., rough)) * vis * day * (f0 + 0.35);
+    }
+    if glass {
+        let d = vec3f(dot(-eye, c.right), dot(-eye, c.up), dot(-eye, c.fwd));
+        let roof = p.y + v.uv.y;
+        let bent = normalize(d - beads.xyz * 0.5);
+        let inside = car_cabin(v, c, bent, -eye, roof, seed, 0.3 * beads.w) * vec3f(0.80, 0.90, 0.86);
+        let mirror = car_street(v, c, r, spread);
+        return mix(mix(inside, mirror, 0.055 + 0.945 * graze) + light.shine * 0.9 + sun, vec3f(0.004), shut);
+    }
+    if lacquer {
+        // Flakes under the lacquer spread the lamps into a broad sheen of the paint.
+        let h = normalize(light.field / max(reach, 1e-4) + eye);
+        let sheen = base * c.lamps * pow(saturate(dot(n, h)), 14.) * 0.9;
+        let coat = 0.055 + 0.945 * graze;
+        let mirror = car_street(v, c, r, spread);
+        // The sky lies softly on the base coat as well.
+        let soft = roof_sky(normalize(r + n), c.up) * base * (0.35 + 0.65 * saturate(dot(n, c.up)));
+        let weight = mix(vec3f(coat), vec3f(0.72, 0.75, 0.78), bright);
+        let col = (base * arriving + sheen + soft) * (1. - coat) * (1. - bright) + mirror * weight + light.shine + sun;
+        return mix(col, vec3f(0.003), shut * 0.94);
+    }
+    if metal > 0.5 {
+        let mirror = car_street(v, c, r, spread + 0.15 * rough);
+        let col = base * mirror * (0.92 + 0.08 * graze) + base * arriving * 0.02 + light.shine * 0.7 + sun;
+        return mix(col, vec3f(0.003), shut);
+    }
+    let film = (f0 + (1. - f0) * graze) * (1. - rough);
+    var col = base * arriving * (1. - 0.3 * wet) + roof_sky(r, c.up) * film + light.shine * (1. - rough) + sun;
+    if part == 4u && p.z < 0. {
+        // The plate lamp above it.
+        col += base * vec3f(1.0, 0.78, 0.50) * 0.45 * c.night * smoothstep(0.48, 0.62, p.y);
+    }
+    return mix(col, vec3f(0.003), shut);
+}
+
 @fragment fn townLifePixel(v: Varying) -> @location(0) vec4f {
     // Hoist derivatives before any discard or non-uniform branch for strict WGSL portability.
     let uv_fw = fwidth(v.uv);
+    let local_fw = max(length(dpdx(v.local)), length(dpdy(v.local)));
+    let n_fw = length(fwidth(v.n));
     if clipped(v.p) { discard; }
     let kind = u32(round(v.params.w));
     let part = u32(round(v.params.z));
+    if kind == TL_CAR {
+        let lit = car_pixel(v, part, local_fw, n_fw) * mix(vec3f(1.), f.sky_tint.rgb, 0.73);
+        return floor_pack(v, vec4f(outdoor_air(v, lit), 1.));
+    }
     if kind == TL_CYCLIST && (part == 1u || part == 2u) {
         // Spokes between the rim and the hub, as long as they are wide enough to see.
         let q = v.local.yz - vec2f(0.33, select(-0.54, 0.54, part == 1u));
@@ -646,25 +1024,6 @@ fn train_forest_cover(intr: vec3f, local_y: f32) -> f32 {
             let sun_rim = key_colour() * fresnel * (0.18 + 0.55 * back_sun) * vis * f.air.x;
             let day_fill = base * (0.14 + 0.22 * saturate(dot(n, up))) * vec3f(0.45, 0.56, 0.76) * f.air.x;
             lit += sun_rim + day_fill + sky_r * fresnel * 0.18 * f.air.x;
-        }
-    } else if kind == TL_CAR {
-        let is_glass = part == 7u;
-        let spec_gloss = select(1. - rough, 0.94, is_glass);
-        let glints = street_lamps(v, n, eye, max(0.05, rough), metal, true).shine;
-        var spec = sky_r * (0.06 + 0.82 * fresnel) * spec_gloss + glints * (0.45 + 0.8 * metal);
-        if f.air.x > 0. {
-            let hv = eye + f.moon.xyz;
-            let h_sun = hv * inverseSqrt(max(1e-8, dot(hv, hv)));
-            spec += key_colour() * pow(saturate(dot(n, h_sun)), mix(180., 28., rough)) * vis * spec_gloss * 0.65 * f.air.x;
-        }
-        if is_glass {
-            // The cabin behind the glass is dark. The sky lies on it above a
-            // hard line of roofs.
-            let roofs = 0.10 + 0.07 * fibres(v.intrinsic.xz * 1.7);
-            let above = smoothstep(roofs - 0.02, roofs + 0.02, dot(r, up));
-            lit = vec3f(0.0022, 0.0026, 0.0034) + sky_r * above * (0.04 + 0.26 * fresnel) + glints * 0.6;
-        } else {
-            lit += spec * mix(vec3f(1.), base * 2.2 + vec3f(0.25), metal);
         }
     } else if kind == TL_BOAT {
         var b_rough = rough;
@@ -852,7 +1211,7 @@ fn train_forest_cover(intr: vec3f, local_y: f32) -> f32 {
             normalize(bendDirection(vec3f(0., 1., 0.), intr)),
             uv,
             vec4f(tint.rgb, c2.z * pose.fade),
-            vec4f(f32(fx), 0., seed, 0.),
+            vec4f(f32(fx), hw, hl, 0.),
             vec3f(pos.x, pos.z, 0.),
             0.,
             intr,
@@ -964,7 +1323,14 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
     if fx == FX_SHADOW {
         let r2 = dot(v.local.xy, v.local.xy);
         if r2 >= 1.0 { discard; }
-        let soft = pow(max(1. - smoothstep(0.06, 1.0, r2), 0.), 1.35);
+        var soft = pow(max(1. - smoothstep(0.06, 1.0, r2), 0.), 1.35);
+        if v.params.z > 1.5 {
+            // A car stands on four tyres and darkens the whole plan of its floor.
+            let q = abs(v.local.xy) * v.params.yz;
+            let plan = length(max(q - vec2f(0.46, 1.62), vec2f(0.))) - 0.28;
+            let tyre = length((q - vec2f(0.655, CAR_AXLE)) / vec2f(0.15, 0.24));
+            soft = max(0.86 * (1. - smoothstep(-0.30, 0.26, plan)), 1. - smoothstep(0.45, 1.15, tyre));
+        }
         let day_keep = select(1. - 0.35 * f.air.x, 1.0, f.air.x > 0.);
         let alpha = soft * v.tint.a * 1.15 * day_keep;
         return vec4f(vec3f(0.004, 0.004, 0.007), saturate(alpha));
@@ -1078,8 +1444,10 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let rough = mix(0.28, 0.075, puddle);
         let film = mix(0.48, 1.0, puddle);
 
-        let bulb_x = select(hw * 0.68, 0.0, is_bike);
-        let bulb_y = select(0.64, 0.72, is_bike);
+        let bulb_x = select(hw * CAR_HEADLAMP.x, 0.0, is_bike);
+        let bulb_y = select(CAR_HEADLAMP.y, 0.72, is_bike);
+        let tail_x = select(hw * CAR_TAIL_LAMP.x, 0.0, is_bike);
+        let tail_y = select(CAR_TAIL_LAMP.y, 0.72, is_bike);
         var light = vec3f(0.);
 
         // 1. Twin warm headlamps (+Z ahead of nose): additive cobble beam pool + wet specular streaks!
@@ -1110,8 +1478,8 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
         let behind = -hl - z_m;
         if behind > -0.25 {
             let spread_r = select(0.26 + 0.16 * max(0., behind), 0.18 + 0.12 * max(0., behind), is_bike);
-            let tl_q = (x_m + bulb_x) / spread_r;
-            let tr_q = (x_m - bulb_x) / spread_r;
+            let tl_q = (x_m + tail_x) / spread_r;
+            let tr_q = (x_m - tail_x) / spread_r;
             let tail_l = exp(-(tl_q * tl_q));
             let tail_r = exp(-(tr_q * tr_q));
             let wash = select(0.50 * (tail_l + tail_r), tail_l, is_bike)
@@ -1119,8 +1487,8 @@ fn wet_streak(eye: vec3f, n: vec3f, to_bulb: vec3f, rough: f32) -> f32 {
                 * exp(-max(0., behind) * select(0.45, 0.65, is_bike))
                 * cobble * select(0.20, 0.12, is_bike);
 
-            let to_tl = right * (-bulb_x - x_m) + fwd * (-hl - z_m) + up * bulb_y;
-            let to_tr = right * (bulb_x - x_m) + fwd * (-hl - z_m) + up * bulb_y;
+            let to_tl = right * (-tail_x - x_m) + fwd * (-hl - z_m) + up * tail_y;
+            let to_tr = right * (tail_x - x_m) + fwd * (-hl - z_m) + up * tail_y;
             let red_spec = select(
                 wet_streak(eye, n_wet, to_tl, rough) + wet_streak(eye, n_wet, to_tr, rough),
                 wet_streak(eye, n_wet, to_tl, rough) * 0.45,
