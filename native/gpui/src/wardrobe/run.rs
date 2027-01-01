@@ -79,13 +79,12 @@ impl Rig<'_> {
             let ball = vec3(0.55 * ankle.x, 0., hip.w_axis.z + z + 0.13);
             let tip = Quat::from_rotation_x(heel);
             let at = ball + Vec3::Y * (lift - rise) + tip * vec3(0., ankle.y, -0.13);
-            let lower = self.chain(
+            self.plant_leg(
                 upper,
-                ankle - self.rest[upper + 1],
                 into.transform_point3(at) - (self.rest[upper] - self.rest[1]),
                 vec3(0.05 * ankle.x.signum(), 0.2, 1.),
+                Quat::from_mat4(&hip).inverse() * tip,
             );
-            self.local[upper + 2] = (Quat::from_mat4(&hip) * lower).inverse() * tip;
 
             // The other arm goes with this leg.
             let arm = [16, 6][k];

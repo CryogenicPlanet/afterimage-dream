@@ -578,7 +578,7 @@ fn trace_quay_segments(
         let mut chosen = None;
         for &off in offsets {
             let bank = prefer_bank + off;
-            if !current.is_empty() && (bank - prev_bank).abs() > 0.95 {
+            if !current.is_empty() && (bank - prev_bank).abs() > 1.25 {
                 continue;
             }
             let p = edge0 + inland * bank;
@@ -800,18 +800,36 @@ fn populate_traffic(
     plan: &mut Plan,
 ) {
     // Primary quay carriageway: runs cleanly along bank ≈ 3.72 m well clear of
-    // riverside pine planters (bank ≈ 1.93 m) and shopfront awnings.
-    let road_segs = trace_quay_segments(
+    // riverside pine planters (bank ≈ 1.93 m) and shopfront awnings, sweeping gently
+    // inland behind bridge approaches and street furniture so cars stay on long,
+    // continuous runs instead of popping on short mid-quay stubs.
+    let car_offsets = &[
+        0.0, 0.22, -0.15, 0.45, -0.28, 0.72, -0.45, 1.05, 1.45, 1.90, 2.35,
+    ];
+    let mut road_segs = trace_quay_segments(
         vista,
         obstacles,
         recipe,
         site,
         seed,
         3.72,
-        &[0.0, 0.22, -0.15, 0.44, -0.28, 0.65, 0.85],
+        car_offsets,
         0.84,
-        18.0,
+        36.0,
     );
+    if road_segs.is_empty() {
+        road_segs = trace_quay_segments(
+            vista,
+            obstacles,
+            recipe,
+            site,
+            seed,
+            3.72,
+            car_offsets,
+            0.84,
+            20.0,
+        );
+    }
 
     // No two neighbours share a body.
     let body = |car: u32| (seed.wrapping_add(car) % cars::VARIANTS as u32) as f32;
@@ -827,23 +845,26 @@ fn populate_traffic(
         } else {
             -1.0
         };
-        let n_cars = ((span.length / 32.0).round() as usize).clamp(1, 5);
-        let spacing = span.length / n_cars as f32;
+        let cycle = span.length + 14.0;
+        let n_cars = ((span.length / 34.0).round() as usize).clamp(1, 5);
+        let spacing = cycle / n_cars as f32;
         for i in 0..n_cars {
             let k = 10_000 + car_id * 37;
-            // Stagger car phases so at t = 2.0 cars frame cleanly along the quay.
+            // Stagger car phases across the off-stage cycle so cars glide smoothly
+            // through town and clear the far edge before re-entering.
             let s0 = (i as f32 + 0.14 + 0.32 * rnd(seed, k)) * spacing;
             let speed = dir * (4.8 + 1.4 * rnd(seed, k + 1));
             let color = car_palette(rnd(seed, k + 2));
             let scale = 0.96 + 0.08 * rnd(seed, k + 3);
             let c0 = [span.start as f32, span.count as f32, span.ds, speed];
             let c1 = [s0, 0.0, 0.0, scale];
+            let c3 = [0.0, 0.0, 0.0, cycle];
             let (wide, long) = (cars::HALF_WIDTH * scale, cars::HALF_LENGTH * scale);
             plan.cars.push(inst(
                 c0,
                 c1,
                 [0.0; 4],
-                [0.0; 4],
+                c3,
                 color,
                 [0.0; 4],
                 [KIND_CAR, body(car_id), rnd(seed, k + 4), 1.0],
@@ -854,7 +875,7 @@ fn populate_traffic(
                 c0,
                 c1,
                 [1.30 * wide, 1.30 * long, 0.94, 0.0],
-                [0.0; 4],
+                c3,
                 rnd(seed, k + 5),
             );
             // Additive wet-road headlight cones & ruby-red taillight reflection streaks
@@ -862,7 +883,7 @@ fn populate_traffic(
                 c0,
                 c1,
                 [0.0, wide, long, 1.0],
-                [0.0; 4],
+                c3,
                 [1.0, 0.80, 0.48, 1.0],
                 [1.0, 0.14, 0.10, 1.0],
                 [FX_CAR_LIGHTS, 0.0, rnd(seed, k + 6), 1.0],
@@ -988,24 +1009,26 @@ fn populate_traffic(
         14.6,
         &[0.0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8],
         0.84,
-        16.0,
+        28.0,
     );
     for pts in inner_segs.iter().take(2) {
         let Some(span) = plan.push_path(pts, 1.8) else {
             continue;
         };
+        let cycle = span.length + 14.0;
         let n = ((span.length / 36.0).round() as usize).clamp(1, 2);
         for i in 0..n {
             let k = 15_000 + car_id * 37;
-            let s0 = (i as f32 + 0.3 + 0.4 * rnd(seed, k)) * (span.length / n as f32);
+            let s0 = (i as f32 + 0.3 + 0.4 * rnd(seed, k)) * (cycle / n as f32);
             let speed = -(4.4 + 1.2 * rnd(seed, k + 1));
             let c0 = [span.start as f32, span.count as f32, span.ds, speed];
             let c1 = [s0, 0.0, 0.0, 1.0];
+            let c3 = [0.0, 0.0, 0.0, cycle];
             plan.cars.push(inst(
                 c0,
                 c1,
                 [0.0; 4],
-                [0.0; 4],
+                c3,
                 car_palette(rnd(seed, k + 2)),
                 [0.0; 4],
                 [KIND_CAR, body(car_id), rnd(seed, k + 3), 1.0],
@@ -1014,7 +1037,7 @@ fn populate_traffic(
                 c0,
                 c1,
                 [0.0, cars::HALF_WIDTH, cars::HALF_LENGTH, 0.95],
-                [0.0; 4],
+                c3,
                 [1.0, 0.80, 0.48, 1.0],
                 [1.0, 0.14, 0.10, 1.0],
                 [FX_CAR_LIGHTS, 0.0, rnd(seed, k + 4), 1.0],

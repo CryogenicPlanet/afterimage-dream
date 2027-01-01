@@ -291,7 +291,8 @@ impl Tear {
                 train: s.train,
                 ..Motion::default()
             });
-            let pose = cast.sample(id, &start, s.time, s.show);
+            let mut pose = cast.sample(id, &start, s.time, s.show);
+            pose.place_instance(id, &start, start.floor.max(super::footing(start.pos)));
             self.frame = mesh.project(&pose, [s.entry.at, s.entry.ray]);
             self.source = Some(source);
         }
@@ -317,17 +318,21 @@ impl Motion {
                 s.recovering = true;
             }
             -1. / 1.1
-        } else if self.strike.is_some() {
-            // The recoil still plays without gravity. Once support fails,
-            // scale the free-flight clock with the layer's acceleration.
-            let g = if self.collapse < 0.11 {
+        } else {
+            // Recoil and the initial loss of balance are muscular. Once
+            // unsupported, both a strike and a plain collapse fall at the
+            // layer's acceleration. A change of gravity resumes this clock.
+            let (release, duration) = if self.strike.is_some() {
+                (0.11, Strike::DURATION)
+            } else {
+                (0.05, 1.1)
+            };
+            let speed = if self.collapse < release {
                 1.
             } else {
                 gravity.max(0.).sqrt()
             };
-            g / Strike::DURATION
-        } else {
-            1. / 1.1
+            speed / duration
         };
         self.collapse = (self.collapse + dt * rate).clamp(0., 1.);
         if self.collapse == 0. {
@@ -986,7 +991,7 @@ impl Rig<'_> {
             let palm = Quat::from_mat3(&(super::hand_frame(lift, thumb) * bind.transpose()));
             let weight = smooth(0.17, (b.shoulder - 0.096).max(0.36), t);
             let turn = self.local[wrist].slerp(fore.inverse() * palm, weight);
-            self.turn_wrist(wrist, turn, 1.);
+            self.local[wrist] = turn;
         }
         self.loose_hand(
             wrist,

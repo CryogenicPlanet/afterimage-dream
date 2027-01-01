@@ -64,9 +64,9 @@ fn town_sample_path(c0: vec4f, c1: vec4f, c3: vec4f, ping_pong: f32, extra_s: f3
         let base_s = base_raw - floor(base_raw / cycle) * cycle;
         let raw_off = base_s + extra_s;
         if cycle > total + 0.5 {
-            // Scheduled off-stage cycle (e.g. valley train away from view most of the time).
+            // Scheduled off-stage cycle (valley train and quay cars clearing road ends).
             s = clamp(raw_off, 0., total);
-            let edge = min(14.0, total * 0.08);
+            let edge = min(14.0, total * 0.16);
             let on_track = step(0.01, raw_off) * step(raw_off, total - 0.01);
             fade = smoothstep(0., edge, s) * smoothstep(0., edge, total - s) * on_track;
         } else if ping_pong < -0.5 {
@@ -77,7 +77,7 @@ fn town_sample_path(c0: vec4f, c1: vec4f, c3: vec4f, ping_pong: f32, extra_s: f3
                 * step(0.01, raw_off) * step(raw_off, total - 0.01);
         } else {
             s = raw_off - floor(raw_off / total) * total;
-            let edge = min(5.0, total * 0.10);
+            let edge = min(9.0, total * 0.16);
             fade = smoothstep(0., edge, s) * smoothstep(0., edge, total - s);
         }
     }
@@ -455,6 +455,8 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
     if fade < 0.01 {
         return Varying(vec4f(0., 0., 2., 1.), vec3f(0.), vec3f(0., 1., 0.), uv, vec4f(0.), vec4f(0.), vec3f(0.), 0., vec3f(0.));
     }
+    // A car keeps its heading there, and its lamps go with its body.
+    emissive *= select(fade * fade, 1., kind == TL_CAR);
 
     let world = bendPoint(world_intrinsic);
     let n_bent = normalize(bendNormal(n_intrinsic, world_intrinsic));
@@ -464,8 +466,8 @@ fn rot_z_n(n: vec3f, angle: f32) -> vec3f {
         world,
         n_bent,
         uv,
-        vec4f(out_color, select(fade, seed, kind == TL_CAR)),
-        vec4f(rough, metal, f32(part), f32(kind)),
+        vec4f(out_color, fade),
+        vec4f(rough, metal, f32(part) + select(0., 0.4 * seed, kind == TL_CAR), f32(kind)),
         pos,
         emissive,
         world_intrinsic,
@@ -697,7 +699,7 @@ fn car_pixel(v: Varying, part: u32, pixel: f32, curve: f32) -> vec3f {
     }
     // Nothing comes back out of the wheel wells.
     if part == 1u && v.params.x > 0.9 && v.params.x < 1. { return vec3f(0.0015); }
-    let seed = v.tint.a;
+    let seed = fract(v.params.z) * 2.5;
     let day = f.air.x;
     let heading = vec3f(sin(v.satin), 0., cos(v.satin));
     var c: CarView;
@@ -876,6 +878,14 @@ fn car_pixel(v: Varying, part: u32, pixel: f32, curve: f32) -> vec3f {
     let local_fw = max(length(dpdx(v.local)), length(dpdy(v.local)));
     let n_fw = length(fwidth(v.n));
     if clipped(v.p) { discard; }
+    // Smooth 4x4 Bayer screen-door fade at path ends so opaque cars, cyclists, and
+    // boats gently dissolve into the distance instead of popping out in one frame.
+    if v.tint.a < 0.99 {
+        let c = vec2u(v.clip.xy) & vec2u(3u);
+        let b = f32(((c.x ^ c.y) & 1u) * 8u + (c.y & 1u) * 4u
+            + (((c.x ^ c.y) >> 1u) & 1u) * 2u + ((c.y >> 1u) & 1u)) + 0.5;
+        if v.tint.a * 16.0 <= b { discard; }
+    }
     let kind = u32(round(v.params.w));
     let part = u32(round(v.params.z));
     if kind == TL_CAR {

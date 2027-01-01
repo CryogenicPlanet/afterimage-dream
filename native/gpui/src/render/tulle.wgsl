@@ -1,7 +1,7 @@
 // The bride's veil. src/wardrobe/tulle.rs lets twelve by sixteen points of each
 // of its two tiers fall. A smooth sheet passes through them here, and the cloth
 // there is no room for between two points is taken up in pleats.
-const VEIL=2u*64u*42u;
+const VEIL=2u*64u*46u;
 const CLOTH=1.55;
 const PLEATS=8.;
 fn knot(tier:i32,row:i32,col:i32)->vec3f {

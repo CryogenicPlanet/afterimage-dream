@@ -1,7 +1,7 @@
 //! One raised palm is a request for space. The second hand gathers
 //! underneath it before the guest puts their weight through both palms.
-use super::{BONES, Held, Motion, PALETTE, Rig, hand_frame, smooth};
-use glam::{Mat3, Mat4, Quat, Vec3, Vec4, vec3, vec4};
+use super::{BONES, Held, Motion, Rig, hand_frame, smooth};
+use glam::{Quat, Vec3, vec3};
 
 #[derive(Clone, Copy)]
 pub(super) struct Boundary {
@@ -155,16 +155,13 @@ impl Rig<'_> {
                 + frame.transform_vector3(vec3(side * 0.073, 0., 0.123)) * arc;
             let pole = frame.transform_vector3(vec3(side * 0.186, -0.37, -0.102));
             let prior: [_; 9] = std::array::from_fn(|j| self.local[upper + j]);
-            let lower = self.chain(upper, fore, target, elbow.lerp(pole, weight));
-            self.hinge_elbow(upper, lower);
             // Turn the palm on the way up through a neutral handshake.
             let midway = aim(vec3(-side * 0.19, 0., 1.), Vec3::Y);
             let start = old * self.local[wrist];
             let lift = start
                 .slerp(midway, weight)
                 .slerp(midway.slerp(facing, weight), weight);
-            let lower = self.local[upper] * self.local[upper + 1];
-            self.turn_wrist(wrist, lower.inverse() * lift, 1.);
+            self.reach_hand(upper, target + lift * palm, elbow.lerp(pole, weight), lift);
             // Let the low hand hang loose. Spread the thumb and straighten
             // the fingers as the palm turns out, before it takes weight.
             let open = smooth(0.25, 0.92, weight);
@@ -175,48 +172,6 @@ impl Rig<'_> {
                 *q = prior.slerp(*q, smooth(0., 0.15, weight));
             }
             self.forward(upper, upper + 9);
-        }
-    }
-
-    // All four fingers share three joints in the fitted rig. Rotation alone
-    // leaves the little finger bent past its tip.
-    // These three hand-space skin transforms fit the closed knuckles, middle
-    // and end segments of the four fingers together: 86 degrees at the knuckle,
-    // 98 at the second joint and 60 at the last, so the tips press on the palm.
-    // Axes are palm normal, thumb and middle finger. Translations are in
-    // metacarpal lengths.
-    pub(super) fn close_fingers(&self, bones: &mut [Mat4; PALETTE], weights: [f32; 2]) {
-        const FIST: [[Vec4; 3]; 3] = [
-            [
-                vec4(0.078, -0.150, 0.780, -0.583),
-                vec4(0.008, 0.834, 0.026, -0.030),
-                vec4(-0.983, -0.218, 0.275, 0.697),
-            ],
-            [
-                vec4(-0.893, -0.251, 0.071, 0.500),
-                vec4(0.010, 0.800, 0.031, -0.035),
-                vec4(0.089, 0.391, -0.630, 1.619),
-            ],
-            [
-                vec4(-0.367, 0.332, -0.528, 1.207),
-                vec4(0.021, 0.818, 0.032, -0.046),
-                vec4(0.819, 0.646, -0.264, 0.728),
-            ],
-        ];
-        for (wrist, side, weight) in [(8, 1., weights[1]), (18, -1., weights[0])] {
-            let origin = self.rest[wrist];
-            let finger = self.rest[wrist + 1] - origin;
-            let mut bind = hand_frame(finger, self.rest[wrist + 4] - origin);
-            bind.x_axis *= -side;
-            for (i, [a, b, c]) in FIST.into_iter().enumerate() {
-                let flex = Mat3::from_cols(a.truncate(), b.truncate(), c.truncate()).transpose();
-                let offset = vec3(a.w, b.w, c.w) * finger.length();
-                let target = self.world[wrist]
-                    * Mat4::from_mat3_translation(bind * flex * bind.transpose(), bind * offset)
-                    * Mat4::from_translation(-origin);
-                let bone = &mut bones[wrist + i + 1];
-                *bone = *bone * (1. - weight) + target * weight;
-            }
         }
     }
 }

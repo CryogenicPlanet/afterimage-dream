@@ -95,7 +95,7 @@ fn depth(kind: &str, v: &SkinVertex) -> f32 {
     let at = |j: u8| match j {
         8 | 18 => 0.013,
         9..=14 | 19..=24 => 0.0075,
-        7 | 17 => 0.030,
+        7 | 17 | 42..=45 => 0.030,
         6 | 16 => 0.040,
         25 => 0.046,
         26 | 33..=38 => 0.060,
@@ -816,12 +816,21 @@ impl Fluid {
     }
 
     /// Match the picture, which shows people between their last two steps.
-    pub(super) fn focus(&mut self, d: &gpu::Device, q: &gpu::Queue, l: &Liquid, fraction: f32) {
+    pub(super) fn focus(
+        &mut self,
+        d: &gpu::Device,
+        q: &gpu::Queue,
+        rack: &Wardrobe,
+        l: &Liquid,
+        fraction: f32,
+    ) {
         let up = Mat4::from_translation(l.site);
-        let bones: [Mat4; PALETTE] = std::array::from_fn(|i| {
-            let (a, b) = (self.palette[0][i], self.palette[1][i]);
-            up * (a * (1. - fraction) + b * fraction)
-        });
+        let bones = if self.posed {
+            rack.between_poses(self.figure.actor, &self.palette, fraction)
+        } else {
+            self.palette[1]
+        }
+        .map(|bone| up * bone);
         q.write_buffer(&self.draw.pose, 0, cast_slice(&bones));
         let now = l.beat(l.tick);
         let (held, soft) = match now.map(|b| b.form) {

@@ -11,7 +11,7 @@ use std::f32::consts::{PI, TAU};
 
 /// The last of the visitors' places. No crowd fills it.
 pub(crate) const WEARER: usize = super::CAST + crate::stage::VISITORS - 1;
-/// Eyes over soles when nothing bends the knees.
+#[cfg(test)]
 const STANDING: f32 = 1.63;
 
 /// Something carried in front.
@@ -64,9 +64,8 @@ impl Wardrobe {
         let eyes = &self.eyes[model];
         let sight = (eyes[0] + eyes[1]) * 0.5;
         // Work at the size the suit was cut for, over the wearer's own feet.
-        let scale = STANDING / sight.y;
         let origin = xz(w.eye.xz(), w.soles);
-        let own = |p: Vec3| (p - origin) / scale;
+        let own = |p: Vec3| p - origin;
         let eye = own(w.eye);
         let facing = Quat::from_rotation_y(w.yaw + PI);
         let clip = &self.clips[model % 2][0];
@@ -112,7 +111,7 @@ impl Wardrobe {
             let shoe = w.shoes[k];
             let turn = Quat::from_rotation_y(shoe.yaw + PI);
             let tip = turn * Quat::from_rotation_x(shoe.pitch);
-            (own(shoe.at) + tip * vec3(0., ankles[k], -BALL / scale), tip)
+            (own(shoe.at) + tip * vec3(0., ankles[k], -BALL), tip)
         });
         rig.forward(0, 2);
         rig.forward(27, 33);
@@ -133,13 +132,12 @@ impl Wardrobe {
             let frame = pelvis.inverse();
             let side = 1. - 2. * k as f32;
             let knee = tip * vec3(side * 0.12, 0.25, 1.);
-            let lower = rig.chain(
+            rig.plant_leg(
                 upper,
-                rig.rest[upper + 2] - rig.rest[upper + 1],
                 frame.transform_point3(ankle) - (rig.rest[upper] - rig.rest[1]),
                 frame.transform_vector3(knee),
+                Quat::from_mat4(&pelvis).inverse() * tip,
             );
-            rig.local[upper + 2] = (Quat::from_mat4(&pelvis) * lower).inverse() * tip;
         }
         rig.forward(27, 33);
 
@@ -164,16 +162,18 @@ impl Wardrobe {
             rig.local[upper + 1] = elbow.slerp(rig.local[upper + 1], w.run);
         }
         rig.forward(5, 25);
-        let grip = w.hold.map_or([0.; 2], |h| rig.carry(w, &h, scale));
+        let grip = w.hold.map_or([0.; 2], |h| rig.carry(w, &h));
 
-        let place = Mat4::from_translation(origin) * Mat4::from_scale(Vec3::splat(scale));
+        rig.close_fingers(grip.map(|g| 0.34 * (1. - g)));
+        rig.constrain();
+        let place = Mat4::from_translation(origin);
         let mut bones = [Mat4::IDENTITY; PALETTE];
         for (i, bone) in bones[..BONES].iter_mut().enumerate() {
             *bone = rig.world[i] * Mat4::from_translation(-actor.joints[i]);
         }
+        rig.forearms(&mut bones);
         let [left, right] = gaze::pose(bones[26], eyes, Default::default());
         (bones[EYES], bones[EYES + 1]) = (left, right);
-        rig.close_fingers(&mut bones, grip.map(|g| 0.34 * (1. - g)));
         let collar = rig.world[25].transform_point3(vec3(0., -0.03, -0.02));
         Worn {
             bones: bones.map(|b| place * b),
@@ -185,12 +185,12 @@ impl Wardrobe {
 
 impl Rig<'_> {
     /// Both palms on the sides of it, or one under something small.
-    fn carry(&mut self, w: &Wearer, h: &Hold, scale: f32) -> [f32; 2] {
+    fn carry(&mut self, w: &Wearer, h: &Hold) -> [f32; 2] {
         let view = Quat::from_rotation_y(w.look[0] + PI);
-        let eye = Vec3::Y * ((w.eye.y - w.soles) / scale);
-        let at = eye + Quat::from_rotation_y(w.look[0]) * h.at / scale;
+        let eye = Vec3::Y * (w.eye.y - w.soles);
+        let at = eye + Quat::from_rotation_y(w.look[0]) * h.at;
         let own = Quat::from_mat4(&self.base).inverse() * view;
-        let half = h.half / scale;
+        let half = h.half;
         let single = Hold::single(h.half);
         let clip = self.local;
         let mut grip = [0.; 2];
@@ -268,7 +268,6 @@ mod tests {
     fn both_feet_reach_their_shoes_and_the_head_stays_behind_the_eyes() {
         let cast = cast();
         let joints = &cast.actors()[model_id(WEARER)].joints;
-        let scale = STANDING / cast.eyes[model_id(WEARER)][0].y;
         let stand = wearer();
         let mut crouch = stand;
         crouch.eye.y = 1.05;
@@ -285,8 +284,9 @@ mod tests {
             ("look down", low),
         ] {
             let worn = cast.wear(&w, 0.4);
+            super::super::anatomy_test::check(&cast, WEARER, &worn.bones);
             for (k, ankle) in [29, 32].into_iter().enumerate() {
-                let ball = joints[ankle].with_y(0.) + Vec3::Z * (BALL / scale);
+                let ball = joints[ankle].with_y(0.) + Vec3::Z * BALL;
                 let gap = worn.bones[ankle]
                     .transform_point3(ball)
                     .distance(w.shoes[k].at);
@@ -304,6 +304,7 @@ mod tests {
         let joints = &cast.actors()[model_id(WEARER)].joints;
         let palms = |w: &Wearer| {
             let worn = cast.wear(w, 0.);
+            super::super::anatomy_test::check(&cast, WEARER, &worn.bones);
             [18, 8].map(|wrist| {
                 let palm = joints[wrist].lerp(joints[wrist + 1], 0.73);
                 worn.bones[wrist].transform_point3(palm)

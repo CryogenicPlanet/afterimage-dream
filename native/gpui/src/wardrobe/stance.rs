@@ -119,25 +119,14 @@ impl Poise {
     }
 }
 
-/// How tall a guest is, next to the body they share with others.
-pub(super) fn tall(id: usize) -> f32 {
+/// Crowd variation is a uniform instance size, applied only when drawing.
+/// Never pass a scale or shear through joint or inertia calculations.
+pub(super) fn size(id: usize, collapse: f32) -> f32 {
     if id < 16 {
         1.
     } else {
-        1. + 0.09 * (hash(id * 41 + 1) - 0.5)
+        1. + 0.09 * (hash(id * 41 + 1) - 0.5) * (1. - smooth(0., 0.3, collapse))
     }
-}
-
-/// The last two dozen guests share eight bodies. Make each of them somebody
-/// else by their height and build. `feet` is where they stand. A fall is
-/// aimed at the body as it was made, so whoever goes down gives this up.
-pub(super) fn stature(id: usize, collapse: f32, feet: Mat4) -> Mat4 {
-    let up = 1. - smooth(0., 0.3, collapse);
-    let own = |k: usize| (hash(id * 41 + k) - 0.5) * up;
-    let tall = 1. + (tall(id) - 1.) * up;
-    let wide = 1. + 0.10 * own(2) + 0.4 * (tall - 1.);
-    let deep = wide + 0.07 * own(3);
-    feet * Mat4::from_scale(vec3(wide, tall, deep)) * feet.inverse()
 }
 
 /// How a face rests. Nobody holds the scan's level stare for a whole evening.
@@ -297,12 +286,15 @@ impl Rig<'_> {
         for (k, (ankle, foot)) in feet.into_iter().enumerate() {
             let upper = 27 + 3 * k;
             let delta = inverse.transform_point3(ankle) - (self.rest[upper] - self.rest[1]);
-            let shin = self.rest[upper + 2] - self.rest[upper + 1];
             let toe = inverse.transform_vector3(foot * Vec3::Z);
             // Knees point ahead more than toes do, above all inside a skirt.
             let knee = toe.lerp(ahead, if gown { 0.7 } else { 0.3 });
-            let lower = self.chain(upper, shin, delta, knee);
-            self.local[upper + 2] = lower.inverse() * Quat::from_mat4(&pelvis).inverse() * foot;
+            self.plant_leg(
+                upper,
+                delta,
+                knee,
+                Quat::from_mat4(&pelvis).inverse() * foot,
+            );
         }
     }
 

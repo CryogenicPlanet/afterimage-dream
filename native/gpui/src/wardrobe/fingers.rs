@@ -30,7 +30,7 @@ const KNUCKLES: [[Vec2; 3]; 4] = [
     ],
 ];
 /// Extra curl at the two knuckles in radians, from the index to the little finger.
-const CURL: [[f32; 2]; 4] = [[-0.06, 0.02], [0.02, 0.10], [0.11, 0.19], [0.20, 0.30]];
+const CURL: [[f32; 2]; 4] = [[-0.04, 0.0], [0.0, 0.025], [0.03, 0.05], [0.05, 0.08]];
 
 pub(super) fn relax(v: &mut [SkinVertex], skin: &[u16]) {
     for (wrist, half) in [(8, 1.), (18, -1.)] {

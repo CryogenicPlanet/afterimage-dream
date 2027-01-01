@@ -1022,7 +1022,9 @@ impl Game {
                 travel,
                 gravity: self.mood.gravity,
                 ground: &|p| {
-                    self.nav.step_floor(p, 0.05).max(crate::wardrobe::footing(p))
+                    self.nav
+                        .step_floor(p, 0.05)
+                        .max(crate::wardrobe::footing(p))
                 },
             },
         );
@@ -1530,10 +1532,10 @@ impl Game {
             a.pump_arms(i);
             a.social += ((social as i32) as f32 - a.social) * (DT * 4.);
             a.applause += ((a.gesture == Gesture::Applause) as i32 as f32 - a.applause) * (DT * 7.);
-            a.dance +=
-                (((a.solo && !walking && danger.is_none() && a.reaction.is_none()) as i32) as f32
-                    - a.dance)
-                    * (DT * 9.);
+            a.dance += (((a.solo && !walking && danger.is_none() && a.reaction.is_none()) as i32)
+                as f32
+                - a.dance)
+                * (DT * 9.);
             a.alarm = self.mood.fire || watching || danger.is_some();
             let turned = a.yaw - facing;
             a.shift_weight(turned.sin().atan2(turned.cos()));
@@ -1771,6 +1773,7 @@ impl Game {
                     format!("The memory is destabilising — 15 seconds left.\n{tail}"),
                     5.5,
                 );
+                self.alarm = Some((self.ui_time() + 15., "Dream collapsing — R to wake".into()));
             }
             return;
         }
@@ -1985,7 +1988,10 @@ impl Game {
             basin: (!self.hotel.fountains.is_empty())
                 .then(|| self.water.sample(self.mood.gravity, basin_phase)),
             flow,
-            liquid: self.liquid.as_deref().map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
+            liquid: self
+                .liquid
+                .as_deref()
+                .map(|l| (std::borrow::Cow::Borrowed(l), fraction)),
             snow: cover,
             frost: self.world.snow.fronts(dt),
             rain: self.world.snow.wetness(),

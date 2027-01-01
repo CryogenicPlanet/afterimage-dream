@@ -22,31 +22,6 @@ impl Rig<'_> {
         self.local[wrist + 4..=wrist + 6].fill(Quat::IDENTITY);
     }
 
-    pub(super) fn hinge_elbow(&mut self, upper: usize, lower: Quat) {
-        let first = self.rest[upper + 1] - self.rest[upper];
-        let second = self.rest[upper + 2] - self.rest[upper + 1];
-        // Keep the elbow on its hinge, even when the forearm points
-        // directly opposite its bind direction as it sweeps past the face.
-        let arm = self.local[upper] * first;
-        let forearm = lower * second;
-        self.local[upper] =
-            Quat::from_mat3(&(hand_frame(arm, forearm) * hand_frame(first, second).transpose()));
-        self.local[upper + 1] = Quat::from_axis_angle(
-            first.cross(second).normalize(),
-            arm.angle_between(forearm) - first.angle_between(second),
-        );
-    }
-
-    pub(super) fn turn_wrist(&mut self, wrist: usize, hand: Quat, land: f32) {
-        // Split supination between the forearm and the wrist so
-        // the cuff does not pinch closed under the turn of the palm.
-        let axis = (self.rest[wrist] - self.rest[wrist - 1]).normalize();
-        let twist = Quat::from_vec4((axis * axis.dot(hand.xyz())).extend(hand.w)).normalize();
-        let share = Quat::IDENTITY.slerp(twist, 0.56 * land);
-        self.local[wrist - 1] *= share;
-        self.local[wrist] = share.inverse() * Quat::IDENTITY.slerp(hand, land);
-    }
-
     pub(super) fn panic(&mut self, time: f32, phase: f32, collapse: f32) {
         // Keep the locomotion clip below the waist. Shoulder and wrist
         // reversals lag each other and the hands run at different rates.
@@ -73,8 +48,7 @@ impl Rig<'_> {
             ) * (first.length() / 0.26);
             let reach = reach.clamp_length_max((first.length() + second.length()) * 0.944);
             self.local[upper - 1] = Quat::from_rotation_z(side * (0.18 + 0.13 * a.sin()));
-            let lower = self.chain(upper, second, reach, vec3(side, -0.42, -0.25));
-            self.hinge_elbow(upper, lower);
+            self.chain(upper, second, reach, vec3(side, -0.42, -0.25));
             self.local[upper + 2] = Quat::from_rotation_x(0.29 * (a - 0.65).sin())
                 * Quat::from_rotation_z(side * 0.23 * a.cos());
             self.loose_hand(upper + 2, side, 0.12 + 0.11 * a.cos());
@@ -223,7 +197,7 @@ impl Rig<'_> {
             let thumb = vec3(side * finger.z, 0.46 + 0.25 * slack, -side * finger.x);
             let palm = hand_frame(finger, thumb);
             let hand = parent.inverse() * Quat::from_mat3(&(palm * bind.transpose()));
-            self.turn_wrist(wrist, hand, land);
+            self.local[wrist] = Quat::IDENTITY.slerp(hand, land);
             self.loose_hand(
                 wrist,
                 side,

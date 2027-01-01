@@ -510,3 +510,37 @@ fn recolor_and_geometry_edits_preserve_hooks_and_replanning() {
     );
     assert_nav_matches_world(&g);
 }
+
+#[test]
+fn smoky_room_phrases_adjust_indoor_haze_and_confirm_clearly() {
+    let mut g = fresh_game();
+    assert!((g.mood.environment.sky.haze - 1.0).abs() < 1e-4);
+
+    let reply = g
+        .quick_effect("make the room smokey")
+        .expect("smokey quick effect")
+        .expect("smokey rule succeeds");
+    assert!(
+        g.mood.environment.sky.haze >= 3.0,
+        "haze={}",
+        g.mood.environment.sky.haze
+    );
+    assert!(reply.contains("room"), "reply={reply}");
+
+    let clear = g
+        .quick_effect("clear the smoke")
+        .expect("clear smoke quick effect")
+        .expect("clear smoke succeeds");
+    assert!((g.mood.environment.sky.haze - 1.0).abs() < 1e-4);
+    assert!(clear.contains("clears"), "reply={clear}");
+
+    let reply2 = g
+        .quick_effect("fill the room with smoke")
+        .expect("fill room with smoke quick effect")
+        .expect("fill room with smoke succeeds");
+    assert!(g.mood.environment.sky.haze >= 3.0);
+    assert!(
+        reply2.contains("smoke") || reply2.contains("Smoke"),
+        "reply={reply2}"
+    );
+}

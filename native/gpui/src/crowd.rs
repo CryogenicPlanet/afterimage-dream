@@ -145,8 +145,7 @@ impl Intent {
     }
 }
 
-/// Different scans can share a dress or jacket. Keep both the recurring face
-/// and the recurring cut in mind when composing groups of extras.
+/// Keep similar silhouettes apart even when their faces differ.
 pub(crate) fn same_cut(a: usize, b: usize) -> bool {
     let cut = |id| match model_id(id) {
         14 => 8,  // brocade

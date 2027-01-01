@@ -14,7 +14,15 @@ fn locks_drawn(at:vec3f)->f32 {
     return clamp(pow(1.8*f.screen.z/max(distance(f.eye_time.xyz,at),1e-4),1.25),.12,1.);
 }
 fn lock(m:mat4x4f,at:vec3f,normal:vec3f,uv:vec2f,open:vec4f,tint:vec4f,rest:vec3f,fabric:vec3f)->Varying {
-    var p=at;
+    // Vary the sweep and loft of a cut. Pin the roots and keep the
+    // fringe out of the eyes. The same ribbons still carry the fibre data.
+    let cut=cloth.seams[2].xy;
+    let coil=uv.x-8.*floor(uv.x*.125)>=6.;
+    let free=smoothstep(.08,.95,uv.y)*select(1.,.12,coil);
+    let top=smoothstep(tint.a-.095,tint.a-.024,rest.y);
+    let nape=1.-smoothstep(.010,.080,rest.z);
+    let flow=vec3f(cut.x*(.010*top+.010*nape),max(-.002,cut.y*.012)*top,-cut.y*.006*nape);
+    var p=at+(m*vec4f(flow*free,0.)).xyz;
     // Far away there are fewer locks. Widen those that are left.
     let share=locks_drawn(at);
     let widen=pow(share,-.62);
@@ -49,13 +57,6 @@ fn short_hairs(roots:f32,at:vec3f,height:f32,actor:u32,pixel:f32)->f32 {
     let across=abs(fract(turn)-.5)*2.;
     let hair=smoothstep(.0,.16,roots-.75*own)*(1.-smoothstep(.45,.95,across));
     return mix(roots,max(roots*roots,hair),seen);
-}
-// Guests who share a rig have hair of their own colour.
-fn hair_tone(own:vec3f,actor:u32)->vec3f {
-    if actor<16u {return own;}
-    let tones=array<vec3f,7>(vec3f(.021,.016,.014),vec3f(.060,.034,.021),vec3f(.118,.056,.029),
-        vec3f(.034,.022,.016),vec3f(.205,.118,.060),vec3f(.085,.040,.022),vec3f(.235,.080,.031));
-    return tones[(actor*5u+actor/8u)%7u];
 }
 // The scattering of a hair fibre after Marschner, in the closed form of Karis:
 // a pale reflection off the cuticle, light that passes straight through, and a
@@ -109,7 +110,7 @@ fn tailored(open:vec4f,actor:u32)->vec4f {
         vec2u(5u,6u),vec2u(15u,16u),vec2u(1u,27u),vec2u(1u,30u));
     let code=round(max(open.z,0.)*127.);
     let k=floor(code/15.);
-    let bones=bends[min(u32(k),7u)]+vec2u(actor*42u);
+    let bones=bends[min(u32(k),7u)]+vec2u(actor*46u);
     let a=skin[bones.x]; let b=skin[bones.y];
     // The trace of a rotation gives its angle.
     let turned=1.-.5*(dot(a[0].xyz,b[0].xyz)+dot(a[1].xyz,b[1].xyz)+dot(a[2].xyz,b[2].xyz)-1.);
@@ -231,27 +232,9 @@ fn speck(q:vec2f)->vec3f {
     }
     return best;
 }
-// Guests who share a head differ in the bone under it: nose, cheeks, jaw, chin
-// and lips. The atlas is the same for all heads, so it says where those are. It
-// also cuts the skin along the jaw and between the lips. Both sides of a cut
-// have to stay where they are, or it opens.
-fn own_bone(actor:u32,uv:vec2f)->f32 {
-    if actor<8u || cloth.params.w!=20. || uv.x<.81 {return 0.;}
-    let q=vec2f(uv.x,abs(uv.y-.518));
-    let a=fract(f32(actor)*vec4f(.618,.755,.570,.854)+vec4f(.1,.4,.7,.2))-.5;
-    let b=fract(f32(actor)*vec2f(.324,.443)+vec2f(.6,.3))-.5;
-    let jaw=smoothstep(0.,.026,1.0065-q.x-.555*q.y);
-    let mouth=smoothstep(.0028,.0085,abs(q.x-.9091));
-    return .0100*a.x*spot(q,vec2f(.868,0.),vec2f(.013,.017))
-        +.0050*a.y*spot(q,vec2f(.846,0.),vec2f(.012,.010))
-        +.0100*a.z*spot(q,vec2f(.874,.064),vec2f(.017,.022))
-        +.0150*a.w*spot(q,vec2f(.925,.090),vec2f(.022,.034))*jaw
-        +.0130*b.x*spot(q,vec2f(.944,0.),vec2f(.014,.028))
-        +.0052*b.y*spot(q,vec2f(.911,0.),vec2f(.013,.021))*mouth;
-}
 // Anger and fear, from `Motion::send_face`.
 fn feeling(actor:u32)->vec2f {
-    let brow=skin[actor*42u+35u];
+    let brow=skin[actor*46u+35u];
     return vec2f(brow[0].w,brow[1].w);
 }
 // Anger draws the inner ends of the brows down and together, fright lifts
@@ -381,8 +364,9 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,frown:f32,du:vec2f,dv:ve
     let pixel=max(length(du),length(dv));
     let q=vec2f(uv.x,abs(uv.y-.518));
     let side=sign(uv.y-.518);
-    let own=fract(f32(actor)*.618+.31);
-    let twin=fract(f32(actor)*.755+.17);
+    let face=cloth.seams[1]; // age, undertone, exposure, generated
+    let own=fract(f32(actor)*.618+.31+face.y);
+    let twin=fract(f32(actor)*.755+.17+face.z);
     let man=(actor&1u)==1u;
     let head=smoothstep(.735,.775,uv.x)*(1.-smoothstep(.17,.20,q.y));
     let hands=step(.79,uv.y)*step(.35,uv.x)*step(uv.x,.775);
@@ -406,8 +390,7 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,frown:f32,du:vec2f,dv:ve
     let flush=.55+.75*own;
     var blood=(.80*nose+.34*cheek+1.15*ear+.42*chin+.46*hands)*flush*(.45+1.1*patchy)
         +.30*lid+.34*(patchy-.5)+.20*(mottle-.5);
-    // The same photograph serves several people. Some spend more time outdoors.
-    let sun=select(0.,fract(f32(actor)*.379+.2)-.5,actor>=16u);
+    let sun=face.z*.68;
     let powder=select(.42*smoothstep(.2,.7,twin),0.,man)*head;
     blood*=1.-.6*powder;
     // Bring out the photograph's own creases, spots and hairs.
@@ -416,6 +399,7 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,frown:f32,du:vec2f,dv:ve
     let raise=select(.42,.95,hands>0.)*(1.-.5*powder);
     var color=max(photo+(photo-soft)*raise,photo*.35);
     color*=mix(vec3f(1.),vec3f(.62,.52,.46),max(0.,sun))*(1.-.36*min(0.,sun));
+    color*=1.+vec3f(.065,.004,-.10)*face.y;
     color*=mix(vec3f(1.),vec3f(1.09,.74,.67),clamp(blood,-.35,1.25));
     // The jaw is a little cooler than the cheeks above it.
     let jowl=smoothstep(.900,.950,uv.x)*(1.-smoothstep(.11,.16,q.y));
@@ -466,14 +450,15 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,frown:f32,du:vec2f,dv:ve
         let hair=speck(vec2f(uv.x*620.,uv.y*1150.));
         let resolved=1.-smoothstep(.0003,.0009,pixel);
         let bristle=(1.-smoothstep(.16,.36,hair.x))*step(.18,hair.y);
-        let cover=bristly*days*mix(.36,.92*bristle,resolved);
-        color=mix(color,hair_tone(cloth.seams[0].rgb,actor)*.55+color*.10,cover*.80);
+        let cover=bristly*days*mix(.36,.92*bristle,resolved)*mix(1.,.65,face.w);
+        color=mix(color,cloth.seams[0].rgb*.55+color*.10,cover*.80);
         height+=bristle*bristly*days*resolved*.00005;
         oil*=1.-.7*bristly*days;
     }
     // Foreheads crease with age, and under raised brows at any age.
     let aged=select(.25,1.,(actor%8u)==7u || actor==3u || actor==9u || actor==13u);
-    let worn=max(select(0.,aged,man),-1.4*frown)*fine;
+    let age=select(select(0.,aged,man),face.x,face.w>0.);
+    let worn=max(age,-1.4*frown)*fine;
     if worn>0. && head>0. {
         let line=vec3f(.782,.7925,.8035)+.0016*sin(uv.y*vec3f(61.,47.,53.)+vec3f(0.,2.,5.)*own*7.)
             +.0011*(fibres(vec2f(uv.y*52.,own*9.))-.5);
@@ -501,9 +486,9 @@ fn complexion(scan:vec3f,uv:vec2f,local:vec3f,actor:u32,frown:f32,du:vec2f,dv:ve
         if !man && own>.30 {
             let paints=array<vec3f,4>(vec3f(.50,.060,.066),vec3f(.40,.120,.120),vec3f(.52,.165,.150),vec3f(.55,.150,.115));
             let paint=paints[u32(own*97.)%4u]*(.55+.9*dot(color,vec3f(.3,.59,.11)));
-            color=mix(color,paint,smoothstep(.15,.6,lips)*.62);
+            color=mix(color,paint,smoothstep(.15,.6,lips)*mix(.62,.26,face.w));
         }
-        oil=mix(oil,(.45+.75*groove)*select(.55,1.,!man),lips);
+        oil=mix(oil,(.45+.75*groove)*select(.55,1.,!man)*mix(1.,.74,face.w),lips);
     }
     // The eye sits in a hollow, deepest against the nose. The upper lid folds
     // over itself, and its lashes darken the edge they grow from.
@@ -584,6 +569,11 @@ fn eyeball(v:Varying,dp:vec3f,dq:vec3f,du:vec2f,dv:vec2f)->Eyeball {
     let pigment=mix(vec3f(value),hue,.74)*(1.02+.24*fibre+.40*ruff)
         +vec3f(.034,.0185,.0085)*(.45+.25*fibre+ruff);
     var stroma=pigment*(1.-.72*smoothstep(.74,1.02,t));
+    // Keep light irises from glowing under the warm ballroom lamps.
+    if v.intrinsic.z>=8. && v.intrinsic.z<f32(WEARER) {
+        let value=dot(stroma,vec3f(.29,.59,.12));
+        stroma=mix(stroma,vec3f(value),.28)*.83;
+    }
     let open=.335+.05*(1.-f.weather.x);
     let pupil=1.-smoothstep(open-.035-pixel*.8,open+.035+pixel*.8,t);
     stroma=mix(stroma,vec3f(.0035,.003,.004),pupil);
@@ -680,7 +670,9 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
     let actor=u32(round(v.intrinsic.z));
     if cloth.params.w==20. {
         // The opening is shortened where hair grows. Roots stain the skin.
-        let roots=short_hairs(smoothstep(.04,.96,2.-2.*length(v.params.xyz)),v.local,v.tint.w,actor,max(length(dp),length(dq)));
+        let stain=2.-2.*length(v.params.xyz);
+        let generated=cloth.seams[1].w;
+        let roots=short_hairs(smoothstep(.04,mix(.96,.74,generated),stain),v.local,v.tint.w,actor,max(length(dp),length(dq)));
         let teeth=v.uv.x<-.5;
         var skin:Skin;
         if teeth {skin=enamel(v.uv+vec2f(2.,0.));}
@@ -691,7 +683,8 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
         if roots>0. {
             // The gaps between a few wide locks stand for hair, not for scalp.
             let depth=mix(.92,.60,locks_drawn(v.p));
-            tex=vec4f(mix(tex.rgb,hair_tone(cloth.seams[0].rgb,actor)*depth,.88*roots),1.);
+            let base=cloth.seams[0].rgb*mix(depth,.85,generated);
+            tex=vec4f(mix(tex.rgb,base,mix(.88,.99,generated)*roots),1.);
         }
         v.params=cloth.params;
         if !teeth && (f.scene.z!=1. || ultra_tier()) {n=pores(n,photo,v.uv,dp,dq,du,dv,skin.height);}
@@ -738,6 +731,10 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
         n=normalize(skin-toward*min(0.,dot(skin,toward)-.05)+side*across*.55);
     }
     let cosmetic=!solid && (v.params.w==26. || v.params.w==27.);
+    if v.params.w==26. && cloth.seams[1].w>0. {
+        // Let skin show between fibres, especially at the inner ends.
+        tex.a*=cloth.seams[2].z*mix(.72,1.,smoothstep(.007,.022,abs(v.local.x)));
+    }
     let lock=v.local.x*546.+v.local.y*94.+v.local.z*310.;
     let fibre=sin(lock+2.4*sin(lock*.46)+12.*v.local.y);
     let ratio=v.local.y/v.tint.w;
@@ -789,7 +786,9 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
     }
     if cosmetic {
         // Brows are a little darker than the hair and lashes darker still.
-        color=hair_tone(cloth.seams[0].rgb,actor)*select(.55,.16,v.params.w==27.)*(.8+.4*tex.g);
+        let dye=cloth.seams[0].rgb;
+        let brow=mix(.55*dye,.61*dye+vec3f(.020,.012,.008),cloth.seams[1].w);
+        color=select(brow,.16*dye,v.params.w==27.)*(.8+.4*tex.g);
     }
     if v.satin>0. && v.local.x>.13 && abs(v.uv.x-.094)<.04 && v.uv.y>.82 {
         // A torn outer layer, a darker folded lining and short frayed
@@ -842,7 +841,7 @@ fn dressed(skinned:Varying,wisp:bool,solid:bool)->vec4f {
     if wisp {
         // Skin shows between the hairs of a brow. Shrinking the texture thins
         // the finest of them, so bring those back up.
-        let fringe=select(saturate(.92*pow(max(tex.a,0.),.72)),.94*tex.a,v.params.w==27.);
+        let fringe=select(saturate(.92*pow(max(tex.a,0.),.72)),.94*tex.a,v.params.w==27. || (cosmetic && cloth.seams[1].w>0.));
         let cover=select(fringe,min(1.,tex.a/LOCK_CORE),hair);
         return vec4f(light,cover);
     }
