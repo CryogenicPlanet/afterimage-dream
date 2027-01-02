@@ -297,6 +297,10 @@ fn remains(m: &mut Model, seed: u32, f: Form) {
     }
     m.apply(V::Y * f.height, Quat::IDENTITY, |m| {
         tabletop::dropped(m, &mut rng);
+        // A single setting in the ballroom, occasional repeats in dreams.
+        if !m.distant && seed % 11 == 2 {
+            tabletop::curios(m);
+        }
     });
 }
 

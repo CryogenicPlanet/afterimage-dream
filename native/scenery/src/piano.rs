@@ -140,7 +140,9 @@ pub(crate) fn grand(m: &mut Model, seed: u32, f: Form) {
             let q = bridge_at(mix(t0, t1, u));
             v(q.x, h, q.z + (2. * vz - 1.) * 0.015)
         });
-        m.tube(GOLD, 6, segs, |u| (bridge_at(mix(t0, t1, u)) + V::Y * (h + 0.001), 0.0035));
+        m.tube(GOLD, 6, segs, |u| {
+            (bridge_at(mix(t0, t1, u)) + V::Y * (h + 0.001), 0.0035)
+        });
     }
     for j in 0..lanes {
         let t = (j as f32 + 0.5) / lanes as f32;
@@ -312,23 +314,14 @@ pub(crate) fn grand(m: &mut Model, seed: u32, f: Form) {
                                         && let Some(a) = prev_top
                                         && (a.y - tip_y).abs() < 0.008
                                     {
-                                        m.rod(
-                                            INK,
-                                            a,
-                                            v(stem_x, tip_y, 0.0034),
-                                            0.0009,
-                                            0.0009,
-                                            4,
-                                        );
+                                        m.rod(INK, a, v(stem_x, tip_y, 0.0034), 0.0009, 0.0009, 4);
                                     }
                                 }
                             }
                         }
                     }
                     if !m.distant && s < 0. {
-                        // Engraved title & subtitle heading at the top of the left page.
-                        m.block(INK, v(-0.105, 0.236, 0.0033), v(0.098, 0.0038, 0.0005), 0.);
-                        m.block(BRONZE, v(-0.105, 0.227, 0.0033), v(0.064, 0.0016, 0.0005), 0.);
+                        frontispiece(m);
                     }
                 });
             }
@@ -403,5 +396,86 @@ pub(crate) fn grand(m: &mut Model, seed: u32, f: Form) {
             0.029,
             16,
         );
+    }
+}
+
+/// The same cut type as the banquet menu. The music is the house waltz.
+fn frontispiece(m: &mut Model) {
+    crate::tabletop::imprint(m, "non, rien de rien", 0.022, |x, y| {
+        v(x - 0.105, 0.226 + y, 0.0029)
+    });
+    // A publisher's plate number, 528 · 491, picked out between two rules.
+    // The book font has no figures. Engrave these with a fine, flat nib.
+    for side in [-1., 1.] {
+        m.block(
+            BRONZE,
+            v(-0.105 + side * 0.030, 0.226, 0.0028),
+            v(0.021, 0.0005, 0.0003),
+            0.,
+        );
+    }
+    let figures: &[&[(i8, i8)]] = &[
+        &[
+            (3, 4),
+            (-2, 4),
+            (-3, 0),
+            (1, 0),
+            (3, -1),
+            (3, -3),
+            (1, -4),
+            (-2, -4),
+            (-3, -3),
+        ],
+        &[
+            (-3, 2),
+            (-2, 4),
+            (1, 4),
+            (3, 3),
+            (3, 1),
+            (-3, -4),
+            (3, -4),
+            (3, -3),
+        ],
+        &[
+            (0, 0),
+            (-3, 2),
+            (-2, 4),
+            (2, 4),
+            (3, 2),
+            (-3, -2),
+            (-2, -4),
+            (2, -4),
+            (3, -2),
+            (0, 0),
+        ],
+        &[(-1, 0), (1, 0)],
+        &[(1, -4), (1, 4), (-3, -1), (3, -1)],
+        &[
+            (-2, -4),
+            (1, -3),
+            (3, 0),
+            (3, 3),
+            (1, 4),
+            (-2, 4),
+            (-3, 2),
+            (-2, 0),
+            (2, 0),
+        ],
+        &[(-2, 2), (0, 4), (0, -4), (-2, -4), (2, -4)],
+    ];
+    for (i, figure) in figures.iter().enumerate() {
+        let pos = |(x, y): (i8, i8)| {
+            v(
+                -0.105 + (i as f32 - 3.) * 0.0046 + f32::from(x) * 0.0005,
+                0.226 + f32::from(y) * 0.00068,
+                0.0029,
+            )
+        };
+        for line in figure.windows(2) {
+            let a = pos(line[0]);
+            let b = pos(line[1]);
+            let nib = (b - a).normalize().cross(V::Z) * 0.00031;
+            m.grid(INK, 1, 1, false, |u, t| a.lerp(b, t) + nib * (2. * u - 1.));
+        }
     }
 }

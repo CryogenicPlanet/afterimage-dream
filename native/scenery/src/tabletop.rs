@@ -48,6 +48,25 @@ fn advance(c: char) -> f32 {
         _ => 0.365,
     }
 }
+/// Centre a line of the hotel book type on a page. The baseline may curve
+/// with the paper, so callers supply the page surface in metres.
+pub(crate) fn imprint(m: &mut Model, text: &str, em: f32, page: impl Fn(f32, f32) -> V) {
+    let mut x = -0.5 * em * text.chars().map(advance).sum::<f32>();
+    for c in text.chars() {
+        let wide = advance(c);
+        if c != ' ' {
+            let middle = PRINTED + f32::from(c as u8) + 0.5;
+            m.mapped(INK, 1, 1, false, |u, t| {
+                (
+                    page(x + u * wide * em, t * em),
+                    [middle + (u - 0.5) * wide / 0.42, t],
+                )
+            });
+        }
+        x += wide * em;
+    }
+}
+
 /// How many letters fill a word this long, on a line this tall.
 pub(crate) fn letters(long: f32, tall: f32) -> f32 {
     (long / (0.42 * tall)).round().max(2.)
@@ -669,19 +688,9 @@ pub(crate) fn place(m: &mut Model, rng: &mut Random, used: bool) {
             // Each dish is set larger than its sides.
             let tall = if i % 3 == 1 || i == 0 { 0.056 } else { 0.046 };
             let y = 0.84 - 0.062 * i as f32 - 0.045 * i.div_ceil(3) as f32;
-            let em = tall * 0.118 / 0.086;
-            let mut x = 0.5 - 0.5 * em * text.chars().map(advance).sum::<f32>();
-            for c in text.chars() {
-                let wide = advance(c);
-                if c != ' ' {
-                    let middle = PRINTED + f32::from(c as u8) + 0.5;
-                    m.mapped(INK, 1, 1, false, |u, t| {
-                        let at = leaf(x + u * wide * em, y + t * tall, spring, 0.0004);
-                        (at, [middle + (u - 0.5) * wide / 0.42, t])
-                    });
-                }
-                x += wide * em;
-            }
+            imprint(m, text, tall * 0.118, |x, h| {
+                leaf(0.5 + x / 0.086, y + h / 0.118, spring, 0.0004)
+            });
         }
     });
     if !used || m.distant {
@@ -723,4 +732,153 @@ pub(crate) fn dropped(m: &mut Model, rng: &mut Random) {
             m.dyed(size, hex, |m| Flora::Fallen(i as u8 % 5).draw(m, level));
         });
     }
+}
+
+/// A polished bell, undercut at the shoulder. The steel point alone touches
+/// the linen. Keep the two sharp lips separate from the broad curved flank.
+fn totem_top(m: &mut Model) {
+    m.turn(
+        surface("steel", 0x79777a, 27, 82),
+        V::ZERO,
+        24,
+        &[
+            (0., 0.),
+            (0.0008, 0.0007),
+            (0.0022, 0.005),
+            (0.005, 0.009),
+            (0.010, 0.013),
+            (0.016, 0.016),
+            (0.022, 0.018),
+            (0.023, 0.0188),
+        ],
+    );
+    m.turn(
+        STEEL,
+        V::ZERO,
+        24,
+        &[
+            (0.023, 0.0188),
+            (0.023, 0.0206),
+            (0.0222, 0.0212),
+            (0.0205, 0.0212),
+            (0.0202, 0.022),
+            (0.014, 0.023),
+            (0.008, 0.0245),
+            (0.004, 0.027),
+            (0.0032, 0.029),
+            (0.0027, 0.042),
+            (0.0036, 0.044),
+            (0.0036, 0.0458),
+            (0.0029, 0.0465),
+            (0., 0.0465),
+        ],
+    );
+}
+
+fn loaded_die(m: &mut Model) {
+    let enamel = surface("porcelain", 0xb21029, 18, 4);
+    let centre = V::Y * 0.013;
+    m.block(enamel, centre, V::splat(0.026), 0.0022);
+    // Opposite faces sum to seven. The ace is weighted down, flat on the cloth.
+    for (n, face) in [(6, V::Y), (2, V::X), (5, -V::X), (3, V::Z), (4, -V::Z)] {
+        let turn = Quat::from_rotation_arc(V::Y, face);
+        m.apply(centre + face * 0.013, turn, |m| {
+            for x in -1..=1 {
+                for z in -1..=1 {
+                    if match n {
+                        2 => x == z && x != 0,
+                        3 => x == z,
+                        4 => x * z != 0,
+                        5 => x * z != 0 || (x == 0 && z == 0),
+                        _ => x != 0,
+                    } {
+                        let at = v(x as f32, 0., z as f32) * 0.0069;
+                        m.grid(DISH, 10, 1, true, |u, t| {
+                            at + radial(TAU * u) * ((1. - t) * 0.0021) + V::Y * 0.00016
+                        });
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn bishop_totem(m: &mut Model) {
+    m.turn(
+        GOLD,
+        V::ZERO,
+        16,
+        &[
+            (0., 0.),
+            (0.012, 0.),
+            (0.014, 0.0015),
+            (0.014, 0.004),
+            (0.012, 0.005),
+            (0.0125, 0.007),
+            (0.010, 0.009),
+            (0.007, 0.012),
+            (0.0045, 0.021),
+            (0.004, 0.029),
+            (0.009, 0.031),
+            (0.009, 0.033),
+            (0.006, 0.034),
+            (0.007, 0.036),
+            (0.005, 0.037),
+            (0.008, 0.040),
+            (0.009, 0.044),
+            (0.008, 0.048),
+            (0.005, 0.053),
+            (0.0015, 0.057),
+            (0., 0.057),
+        ],
+    );
+    m.oval(GOLD, V::Y * 0.058, V::splat(0.0027), 10);
+    // Patinated diagonal cut following the curve of the mitre.
+    m.grid(BRONZE, 1, 8, false, |u, t| {
+        let y = 0.043 + 0.010 * t;
+        let x = 0.0015 * (u - 0.5) + 0.006 * t - 0.002;
+        let r = 0.009 - 0.25 * (y - 0.044).abs() - 0.35 * (y - 0.048).max(0.);
+        v(x, y, (r * r - x * x).max(0.).sqrt() + 0.0002)
+    });
+}
+
+/// One place by the wineglass, clear of the charger and sprung menu.
+pub(crate) fn curios(m: &mut Model) {
+    m.apply(v(-0.072, 0., 0.665), Quat::IDENTITY, totem_top);
+    m.apply(
+        v(-0.037, 0., 0.685),
+        Quat::from_rotation_y(-0.36),
+        loaded_die,
+    );
+    m.apply(v(-0.119, 0., 0.657), Quat::IDENTITY, bishop_totem);
+}
+
+#[cfg(test)]
+#[test]
+fn curios_are_grounded_and_clear_the_place_setting() {
+    let mut m = Model::default();
+    curios(&mut m);
+    let asset = m.finish();
+    let vertices = asset.parts.iter().flat_map(|p| &p.vertices);
+    assert!((1..1600).contains(&vertices.clone().count()));
+    let mut feet = [false; 3];
+    for vertex in vertices {
+        let p = V::from_array(vertex.position);
+        assert!((0.0..0.062).contains(&p.y));
+        let foot = p.with_y(0.);
+        assert!(foot.distance(V::Z * 0.905) > 0.178);
+        assert!(foot.distance(v(-0.17, 0., 0.70)) > 0.044);
+        assert!(foot.distance(v(0.055, 0., 0.68)) > 0.074);
+        if p.y == 0. {
+            let i = if p.x < -0.098 {
+                0
+            } else if p.x < -0.05 {
+                1
+            } else {
+                2
+            };
+            feet[i] = true;
+        }
+    }
+    assert_eq!(feet, [true; 3]);
 }

@@ -1,6 +1,6 @@
 // Framed 19th-century oils, botanical copperplates, Beaux-Arts elevation and
 // albumen photographs. Whole part of uv.x picks the subject; 10+ marks the
-// five staff photographs. Distant canvases early-out at near-zero cost; close
+// five albumen photographs. Distant canvases early-out at near-zero cost; close
 // views filter every edge, impasto ridge, hairline crack and linen thread
 // cleanly against the pixel footprint in metres.
 
@@ -173,7 +173,7 @@ fn cnv_portrait(q: vec2f, pixel: f32, lady: bool) -> OilSample {
 }
 
 // ---------------------------------------------------------------------------
-// 2. ALPINE TARN AT DUSK (subject 0 + photo 10): Bierstadt / Calame alpine oil.
+// 2. ALPINE TARN AT DUSK (subject 0): Bierstadt / Calame alpine oil.
 //    Smooth-max jagged alpine granite spires (zero vertical cliff cuts!), 4-plane
 //    aerial perspective, shaggy irregular alpine spruces, moored wooden skiff.
 // ---------------------------------------------------------------------------
@@ -183,6 +183,31 @@ fn cnv_alpine_ridge(x: f32) -> f32 {
     let pk3 = .64 - .62 * abs(x - 1.26);
     let base = cnv_smax(cnv_smax(pk1, pk2, .045), cnv_smax(pk3, .45, .045), .045);
     return base + .052 * (cnv_fbm(vec2f(x * 5.8, 1.7)) - .5) + .018 * (fibres(vec2f(x * 22., 3.1)) - .5);
+}
+
+// Winter sanatorium. The three snow shelves are seen from below, with
+// dark ribbon windows cut well back beneath each cantilever.
+fn cnv_fort(p: vec2f, aa: f32, background: f32) -> f32 {
+    let x = p.x;
+    let y = p.y - .11 * min(x+.18,0.) + .065 * max(x+.18,0.);
+    let wall = select(.69,.32,x>-.18) + .08*grain(floor(vec2f(x*38.,y*14.)));
+    var lum = background;
+    for (var j = 0; j < 3; j++) {
+        let u = f32(j);
+        let dx = x+.037*u;
+        let roof = .117 + u*.106;
+        let width = .48-.12*u;
+        let box = max(abs(dx)-width,max(y-roof,roof-.13-y));
+        let mullion = abs(fract(dx*24.)-.5);
+        let glass = cnv_dab(max(abs(y-roof+.060)-.019,(mullion-.38)*.042),aa);
+        let band = mix(wall,.072+.097*smoothstep(-.65,.45,x),glass);
+        let lip = max(abs(dx)-width-.018,abs(y-roof)-.014);
+        lum = mix(lum,band,cnv_dab(box,aa));
+        lum = mix(lum,mix(.12,1.,smoothstep(-.008,.003,y-roof)),cnv_dab(lip,aa));
+    }
+    let vent = cnv_sd_box(p-vec2f(-.12,.36),vec2f(.069,.042));
+    let aerial = cnv_sd_box(p-vec2f(-.10,.444),vec2f(.004,.062));
+    return mix(lum, .18, cnv_dab(min(vent,aerial),aa));
 }
 
 fn cnv_lake(q: vec2f, soft: f32) -> OilSample {
@@ -227,6 +252,35 @@ fn cnv_lake(q: vec2f, soft: f32) -> OilSample {
         col = mix(col, pk, m1);
         imp = mix(imp, .20 + .68 * snow * sunlit * (1. - mist), m1);
         flow = mix(flow, normalize(vec2f(select(.72, -.72, slope > 0.), -.68)), m1);
+    }
+
+    // A shelf of snow, viaduct and a wisp of steam, also in the
+    // reflection. Let the pines hide the feet of the piers.
+    if sf < .012 && sp.x > .34 && sp.x < .99 && sp.y > .435 && sp.y < .76 {
+        let x = sp.x;
+        let y = sp.y;
+        let deck = .551-.36*cnv_sq(x-.63);
+        let arch = length(vec2f((fract(x*15.)-.5)/15.,max(y-deck+.046,0.)));
+        let viaduct = max(max(y-deck,.0275-arch),abs(x-.62)-.25);
+        col = mix(col,vec3f(.093,.086,.093),.83*cnv_dab(viaduct,sf));
+        let train = max(abs(x-.602)-.064,abs(y-deck-.006)-.007);
+        let stack = cnv_sd_box(sp-vec2f(.652,.568),vec2f(.004,.008));
+        col = mix(col,vec3f(.046,.048,.062),.86*cnv_dab(min(train,stack),sf));
+        let vapor = cnv_gauss(sp,vec2f(.589,.601),vec2f(.084,.014+.12*abs(x-.65)));
+        col += vec3f(.64,.50,.39)*vapor*cnv_fbm2(sp*83.);
+        let bluff = .52 + .066*smoothstep(.74,.90,x) + .011*(fibres(sp*79.)-.5);
+        let haze = smoothstep(.73,.886,x);
+        col = mix(col,vec3f(.13,.145,.19),cnv_dab(y-bluff,.006)*haze*smoothstep(.987,.91,x));
+        let local = (sp-vec2f(.797,.624))/.241;
+        if abs(local.x)<.57 && local.y>-.4 {
+            let ridgelet = .026 - max(abs(local.x)-.25,0.)*.63 + .07*(fibres(sp*74.)-.5);
+            let fort = cnv_fort(local,sf/.241,-1.);
+            let tint = mix(vec3f(.041,.052,.086),vec3f(1.,.79,.56),saturate(fort));
+            col = mix(col,tint,.94*smoothstep(-1.,.05,fort));
+            let cliff = mix(vec3f(.071,.076,.102),vec3f(.93,.73,.55),
+                smoothstep(.31,.74,cnv_fbm(vec2f(x*75.-y*46.,y*17.))+.26+local.y));
+            col = mix(col,cliff,cnv_dab(local.y-ridgelet,sf/.241)*smoothstep(.57,.4,abs(local.x))*smoothstep(-.40,-.18,local.y));
+        }
     }
 
     // Plane 2: Mid-ground forested alpine foothills wrapped in blue evening mist.
@@ -328,6 +382,28 @@ fn cnv_clipper(q: vec2f, soft: f32) -> OilSample {
     col = mix(col, vec3f(.36, .35, .33) + vec3f(.26, .18, .09) * glow, exp(-cnv_sq((p.y - horizon) / .085)) * .55);
     var imp = .14 + .54 * rim_lit + .38 * glow * glow;
     var flow = normalize(vec2f(.82, .52 - .3 * cf));
+
+    // Broken façades lean seaward. The tide eats away the lower floors
+    // first, opening up the terraces to the light behind them.
+    if soft < .012 && p.y > horizon && p.y < .70 && (p.x < .59 || p.x > 1.14) {
+        let h = p.y-horizon;
+        let x = min(p.x,1.52-p.x);
+        let fog = smoothstep(.003,.12,h+.035*(cf-.5)) * smoothstep(.56,.35,x);
+        for (var j = 0; j < 2; j++) {
+            let pitch = select(.041,.079,j==1);
+            let u = (x-h*select(.06,.23,j==1))/pitch + .31;
+            let id = floor(u);
+            let side = fract(u);
+            let n = grain(vec2f(id,2.6+pitch*49.));
+            let crown = (.075+.20*n)*smoothstep(.55,.11,x)*select(.72,1.,j==1);
+            let broken = .055*grain(vec2f(floor(u*6.),floor(h*75.)))+.056*side*side;
+            let d = max((abs(side-.48)-.415)*pitch,h-crown+broken*.6);
+            let courses = smoothstep(.28,.48,abs(fract(h*85.+n)-.5));
+            let sunward = smoothstep(.59,.66,side);
+            let dusk = mix(vec3f(.058,.075,.104),vec3f(.39,.29,.22),sunward*.68+.22*courses);
+            col = mix(col,dusk,cnv_dab(d,soft+.0014)*(.18+.78*fog)*select(.54,.89,j==1));
+        }
+    }
 
     let cape_y = horizon + .042 * exp(-12. * cnv_sq(p.x - .18)) + .014 * (cnv_fbm2(vec2f(p.x * 11., 2.)) - .5);
     col = mix(col, vec3f(.15, .18, .22), cnv_dab(p.y - cape_y, soft * 2. + .004) * step(horizon - .01, p.y) * smoothstep(.50, .28, p.x) * .42);
@@ -434,6 +510,66 @@ fn cnv_clipper(q: vec2f, soft: f32) -> OilSample {
 // ---------------------------------------------------------------------------
 // 4. CHIAROSCURO STILL LIFE (subject 7, "larder"): Chardin / Kalf mood.
 // ---------------------------------------------------------------------------
+// The same pewter profile appears in oil and in silver nitrate. The
+// shoulder catches a window in its upper ellipse and the table below.
+fn cnv_pewter(p: vec2f, aa: f32) -> vec2f {
+    let x = abs(p.x);
+    let h = p.y;
+    let brim = length(vec2f(p.x,(h-.435)*4.6));
+    let bell = .015+.16*h+1.99*h*h;
+    let edge = max(x-bell,max(-h,h-.428));
+    let stem = .052+.072*cnv_sq((h-.78)*4.5)+.068*smoothstep(.89,.99,h);
+    let post = max(x-stem,abs(h-.74)-.245);
+    let d = min(min(edge,brim-.493),min(post, length(vec2f(p.x,(h-.98)*4.))-.098));
+    let u = p.x/max(.01,select(bell,stem,h>.50));
+    let streak = .66*exp(-cnv_sq((u+.43)*4.4))+.39*exp(-cnv_sq((u-.81)*8.));
+    var lum = .035 + .38*streak + .13*smoothstep(.05,.33,h);
+    let grain_r = abs(brim-.468);
+    let cap = .20 + .66*exp(-cnv_sq((p.x+.245-.54*(h-.45))/.16))
+        + .18*sin(p.x*22.) + .19*exp(-cnv_sq((p.x-.27)*9.));
+    lum = mix(lum,cap,cnv_dab(brim-.49,aa*3.));
+    lum += .64*cnv_dab(grain_r-.018,aa*3.);
+    lum = mix(lum,.107+streak+.32*smoothstep(.89,.97,h),cnv_dab(post,aa));
+    lum += .59*cnv_dab(length(vec2f(p.x,(h-.98)*4.))-.085,aa*2.);
+    return vec2f(lum,cnv_dab(d,aa));
+}
+
+fn cnv_painted_curios(p: vec2f, paper: vec3f, aa: f32) -> vec3f {
+    let gold = vec3f(1.,.62,.20);
+    let top = p-vec2f(.599,.231);
+    let die = p-vec2f(.691,.236);
+    let bishop = p-vec2f(.753,.259);
+    let contact = max(cnv_gauss(top,vec2f(.022,0.),vec2f(.059,.009)),
+        max(cnv_gauss(die,vec2f(.022,-.01),vec2f(.053,.008)),cnv_gauss(bishop,vec2f(.02,0.),vec2f(.05,.008))));
+    var col = paper*(1.-.87*contact);
+    let b = cnv_rot(bishop,-.18)/.14;
+    let head = length((b-vec2f(0.,.753))*vec2f(1.,.76))-.138;
+    let foot = max(abs(b.x)-(.224-.11*smoothstep(.07,.19,b.y)),abs(b.y-.086)-.086);
+    let stem = max(abs(b.x)-.064-1.04*cnv_sq(b.y-.416),abs(b.y-.34)-.24);
+    let lip = max(abs(b.x)-.147,abs(b.y-.54)-.037);
+    let d = min(min(foot,head),min(min(stem,lip),length(b-vec2f(0.,.962))-.043));
+    let glint = .60*exp(-cnv_sq((b.x+.052)*24.))+.24*exp(-cnv_sq((b.x-.095)*49.));
+    let rings = .36*exp(-cnv_sq((b.y-.551)*50.))+.34*exp(-cnv_sq((b.y-.102)*53.));
+    let cut = cnv_sd_seg(b,vec2f(-.021,.732),vec2f(.106,.863));
+    col = mix(col,gold*(.071+glint+rings)*(1.-cnv_dab(cut-.015,aa/.14)),cnv_dab(d,aa/.14));
+    let q = vec2f(die.x,die.y-.13*die.x);
+    let face = cnv_sd_box(q-vec2f(0.,.019),vec2f(.026))-.003;
+    let lid = cnv_sd_box(vec2f(q.x+(q.y-.048)*1.32,q.y-.055),vec2f(.027,.005))-.002;
+    let side = cnv_sd_box(vec2f(q.x+.038,q.y+(q.x+.029)*.72-.019),vec2f(.007,.027))-.002;
+    let pip = length(vec2f(abs(q.x)-.014,abs(abs(q.y-.019)-.009)-.009));
+    let red = mix(vec3f(.38,.008,.019),vec3f(.91,.054,.03),cnv_dab(side,aa))
+             * (.75+.38*smoothstep(-.01,.048,q.y));
+    col = mix(col,red,cnv_dab(min(side,face),aa));
+    col = mix(col,vec3f(.82,.14,.084),cnv_dab(lid,aa));
+    col = mix(col,vec3f(.98,.81,.52),cnv_dab(pip-.0046,aa));
+    let flank_pips = length(vec2f((q.x+.038)*1.5,abs(abs(q.y+.72*(q.x+.029)-.019)-.008)-.008));
+    let crown_pips = length(vec2f(abs(q.x+.010)-.014,abs(q.y-.055)*2.));
+    col = mix(col,vec3f(.97,.73,.41),cnv_dab(min(flank_pips,crown_pips)-.0036,aa));
+    let metal = cnv_pewter(cnv_rot(top,.102)/.126,aa/.126);
+    let pewter = vec3f(.63,.62,.61)*metal.x + vec3f(.40,.25,.093)*smoothstep(.36,.85,metal.x);
+    return mix(col,pewter,metal.y);
+}
+
 fn cnv_larder(q: vec2f, soft: f32) -> OilSample {
     let p = vec2f(q.x * .839, q.y);
     let L = normalize(vec3f(-.66, .56, .50));
@@ -580,6 +716,10 @@ fn cnv_larder(q: vec2f, soft: f32) -> OilSample {
             col = mix(col, gc, gm);
             imp = mix(imp, .24 + .62 * gs, gm);
         }
+    }
+    if soft < .012 && p.x > .509 && p.y > .184 && p.y < .419 {
+        col = cnv_painted_curios(p,col,soft);
+        imp = max(imp,smoothstep(.25,.81,col.r));
     }
     return OilSample(col, saturate(imp), flow);
 }
@@ -759,14 +899,118 @@ fn cnv_botanical(q: vec2f, m: vec2f, dims: vec2f, soft: f32, pixel: f32, foxglov
 // ---------------------------------------------------------------------------
 // 7. ARCHITECT'S BEAUX-ARTS ELEVATION (subject 6): 0.68 x 0.40 m.
 // ---------------------------------------------------------------------------
-fn cnv_elevation(q: vec2f, m: vec2f, dims: vec2f, soft: f32, pixel: f32) -> vec3f {
-    var col = cnv_rag_paper(q, m, 6.2, pixel);
+// Copperplate figures, in units of one figure height. Shared by the
+// architect's plate and the bow of the little key in the last print.
+fn cnv_number(p: vec2f, aa: f32) -> f32 {
+    if abs(p.x) > 2.6 || abs(p.y) > .62 { return 0.; }
+    let i = round(p.x / .74);
+    let q = vec2f(p.x - .74*i, p.y);
+    var d = length(q) - .071;
+    if i == -3. {
+        d = min(cnv_sd_seg(q, vec2f(-.22,.45), vec2f(.23,.45)), cnv_sd_seg(q, vec2f(-.22,.45), vec2f(-.24,.02)));
+        d = min(d, max(abs(length(q-vec2f(-.028,-.185))-.27), min(-q.x-.094, .205-abs(q.y+.185))));
+    } else if i == -2. {
+        d = max(abs(length(q-vec2f(0.,.21))-.24), min(.21-q.y,-q.x));
+        d = min(d, min(cnv_sd_seg(q, vec2f(.20,.075), vec2f(-.24,-.44)), cnv_sd_seg(q, vec2f(-.24,-.44), vec2f(.25,-.44))));
+    } else if i == -1. || i == 2. {
+        d = abs(length(q-vec2f(0.,.23))-.222);
+        if i < 0. { d = min(d, abs(length(q+vec2f(0.,.22))-.242)); }
+        else { d = min(d, max(abs(length((q+vec2f(.22,-.19))*vec2f(1.,.70))-.445), max(q.y-.21,-q.x-.18))); }
+    } else if i == 1. {
+        d = min(cnv_sd_seg(q,vec2f(.12,.45),vec2f(.12,-.46)), cnv_sd_seg(q,vec2f(-.29,-.15),vec2f(.27,-.15)));
+        d = min(d, cnv_sd_seg(q,vec2f(.12,.45),vec2f(-.29,-.15)));
+    } else if i == 3. {
+        d = min(cnv_sd_seg(q,vec2f(0.,.45),vec2f(0.,-.46)), cnv_sd_seg(q,vec2f(-.19,.33),vec2f(0.,.45)));
+        d = min(d, cnv_sd_seg(q,vec2f(-.18,-.46),vec2f(.18,-.46)));
+    }
+    return cnv_dab(d-.049,aa);
+}
+
+// A circular plan pricked through vellum. Evaluate only the nearest ring
+// and the partitions of the corridor beneath the nib.
+fn cnv_labyrinth(p: vec2f, paper: vec3f, aa: f32) -> vec3f {
+    let r = length(p);
+    let theta = atan2(p.x, -p.y + .000001);
+    let ink = vec3f(.037,.071,.086);
+    let compass = min(abs(r-.177),min(abs(r-.164), min(abs(p.x),abs(p.y))));
+    let ticks = abs(fract(theta * 11.45916 + .5)-.5);
+    var col = mix(paper,ink,.34 * cnv_dab(compass-.00065,aa));
+    col = mix(col,ink,.62 * cnv_dab(max(abs(r-.17)-.005,(ticks-.06)*.014),aa));
+    if r < .159 {
+        let pitch = .015;
+        let ring = clamp(round(r/pitch),2.,10.);
+        // Stagger the gates. Small dead ends branch off the through route.
+        let gates = array<f32,9>(-1.3,2.5,.45,-2.25,.04,2.65,-.88,1.20,0.);
+        let ix = u32(ring)-2u;
+        let inner = gates[max(ix,1u)-1u];
+        // Two radial walls enclose each blind alley. Only the outer wall
+        // of that alley has a door. The outermost circuit has one entry.
+        let corridor = gates[u32(clamp(floor(r/pitch),2.,9.))-2u];
+        let angle = abs(fract((theta-corridor-.74)*.159155+.5)-.5)*6.283185;
+        let spur = abs(angle-.41)*r;
+        let door = abs(fract((theta-gates[ix])*.159155+.5)-.5)*6.283185;
+        let blind = abs(fract((theta-inner-.74)*.159155+.5)-.5)*6.283185;
+        let gap = select(door,min(door,blind),ix>0u && ix<8u)*r;
+        let wall = max(abs(r-ring*pitch)-.0023,.008-gap);
+        let divider = max(spur-.002, max(.030-r,r-.15));
+        let line = min(wall,divider);
+        col = mix(col,ink,.96 * cnv_dab(line,aa));
+        col = mix(col,ink,.62 * cnv_dab(r-.004,aa));
+    }
+    // The surveyor stopped tracing after the second turn.
+    let chalk = min(cnv_sd_seg(p,vec2f(0.,-.187),vec2f(0.,-.1425)),
+        min(max(abs(r-.1425),max(-theta,theta-1.20)*r),
+            cnv_sd_seg(p,vec2f(.1328,-.0516),vec2f(.1188,-.0462))));
+    return mix(col,vec3f(.66,.034,.009),cnv_dab(chalk-.003,aa));
+}
+
+// Four flights drawn in oblique projection. Each landing is the high end
+// of one flight and the low end of the next, closing on the same point.
+fn cnv_stair(p: vec2f, paper: vec3f, aa: f32) -> vec3f {
+    let ink = vec3f(.060,.064,.068);
+    let x = abs(p.x);
+    let y = p.y - .043;
+    let lo = .52*(x-.178);
+    let hi = -.52*(x-.178);
+    let shell = max(x-.178,max(y-hi,lo-.095-y));
+    let hatch = abs(fract((p.x+.47*p.y)*173.)-.5);
+    let pier = abs(fract(x*33.7+.5)-.5);
+    var col = mix(paper,ink, .22*cnv_dab(min(abs(x-.178),min(abs(x-.112),abs(y)))-.0007,aa));
+    if shell < aa {
+        let shade = select(.25,.52,p.x>0.);
+        let panel = cnv_dab(max((pier-.28)*.03,abs(y-lo+.045)-.029),aa);
+        let base = min(abs(y-lo+.083),abs(y-lo+.012));
+        col = mix(col,ink,shade+.16*panel+.16*cnv_dab((hatch-.09)*.006,aa));
+        col = mix(col,ink,cnv_dab(min(base,abs(shell))-.0014,aa));
+    }
+    let court = x + abs(y)/.52;
+    if court < .112 {
+        let left = select(.46,.27,p.x>0.);
+        col = mix(paper,ink,left+.22*cnv_dab((pier-.22)*.03,aa));
+    }
+    // Use the two projected ground axes so the tread ends stay parallel.
+    let uv = vec2f(p.x+y/.52,y/.52-p.x);
+    let along = select(-uv.x*sign(uv.y),uv.y*sign(uv.x),abs(uv.x)>abs(uv.y));
+    let t = fract((along+.108)/.036);
+    let climb = (.5-t)*.020*sign(y);
+    let run = max(abs(uv.x),abs(uv.y)) + climb;
+    let tread = max(run-.178,.112-run);
+    let step_edge = min(t,1.-t)*.015;
+    let riser = cnv_dab((t-.32)*.018,aa);
+    let rule = cnv_dab(min(step_edge,abs(tread)*.53)-.001,aa);
+    let paint = mix(paper,ink,saturate(.03+.61*riser+.58*rule));
+    return mix(col,paint,cnv_dab(tread,aa*1.7));
+}
+
+fn cnv_elevation(sheet: vec2f, m: vec2f, dims: vec2f, soft: f32, pixel: f32) -> vec3f {
+    var col = cnv_rag_paper(sheet, m, 6.2, pixel);
+    let q = (sheet - vec2f(.5,.136))/.73 + vec2f(.5,.136);
     let ink = vec3f(.075, .058, .050);
     let wc = cnv_fbm2(q * vec2f(14., 9.) + vec2f(2.3, 5.1));
     let px = abs(q.x - .5); let sx = q.x - .5;
     let hair = max(.0013, soft * .9);
 
-    let in_f = step(.065, q.x) * step(q.x, .935) * step(.16, q.y) * step(q.y, .91);
+    let in_f = step(.055, sheet.x) * step(sheet.x, .945) * step(.14, sheet.y) * step(sheet.y, .92);
     col = mix(col, mix(col, vec3f(.62, .68, .72), .30 * (.85 + .3 * wc)), smoothstep(.18, .88, q.y) * in_f);
     let my = .52 + .18 * exp(-9. * cnv_sq(q.x - .18)) + .20 * exp(-7. * cnv_sq(q.x - .84)) + .05 * (cnv_fbm2(vec2f(q.x * 7., 2.1)) - .5);
     col = mix(col, col * vec3f(.86, .89, .93), cnv_dab(q.y - my, soft * 3.) * in_f * step(.18, q.y) * .55);
@@ -855,11 +1099,21 @@ fn cnv_elevation(q: vec2f, m: vec2f, dims: vec2f, soft: f32, pixel: f32) -> vec3
         }
     }
     col = mix(col, ink, cnv_dab(abs(q.y - .132) - .003, soft) * step(px, .12) * (.35 + .65 * step(.5, fract((q.x - .5) * 42.))));
-    line = max(line, max(cnv_dab(abs(cnv_sd_box(q - .5, vec2f(.435, .41))) - hair, soft),
-                         cnv_dab(abs(cnv_sd_box(q - .5, vec2f(.445, .42))) - hair * 1.3, soft)));
-    line = max(line, cnv_caption(q, soft, .092, .22, 6.6));
+    line = max(line, max(cnv_dab(abs(cnv_sd_box(sheet-.5,vec2f(.441,.417)))-hair,soft),
+                         cnv_dab(abs(cnv_sd_box(sheet-.5,vec2f(.449,.431)))-hair*1.3,soft)));
+    let plate = (sheet-vec2f(.5,.805))*vec2f(1.7,1.);
+    if abs(plate.y) < .055 && abs(plate.x) < .23 {
+        let rules = max(abs(abs(plate.y)-.036)-.001,abs(plate.x)-.177);
+        line = max(line, max(cnv_dab(rules,soft),cnv_number(plate/.047,soft/.047)));
+    }
+    let inset = vec2f(abs(plate.x)-.537, sheet.y-.716);
+    if abs(inset.x)<.205 && abs(inset.y)<.19 {
+        if sheet.x < .5 { col = cnv_labyrinth(vec2f(-inset.x,inset.y),col,soft); }
+        else { col = cnv_stair(inset,col,soft); }
+    }
+    line = max(line, cnv_caption(sheet, soft, .109, .14, 6.6));
     col = mix(col, ink, saturate(line) * .86);
-    return cnv_print_mat(q, dims, col, soft, false);
+    return cnv_print_mat(sheet, dims, col, soft, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -872,86 +1126,257 @@ fn cnv_albumen(q: vec2f, m: vec2f, dims: vec2f, lum: f32, soft: f32, pixel: f32,
     let v = saturate(cnv_pow(max(lum * (1. - .42 * dot(dc, dc)) + (cnv_fbm2(q * 6. + seed * 3.1) - .5) * .07 + gr, .0001), .90));
     var col = mix(vec3f(.032, .021, .016), vec3f(.30, .215, .148), smoothstep(0., .52, v));
     col = mix(col, vec3f(.79, .70, .54), smoothstep(.42, 1., v));
-    let fade = smoothstep(.09, .015, min(min(q.x, 1. - q.x), min(q.y, 1. - q.y)));
+    let edge = min(min(q.x, 1. - q.x), min(q.y, 1. - q.y));
+    let fade = smoothstep(.09,.015,edge);
+    let fox = smoothstep(.71,.89,fibres(q*42.+vec2f(seed,1.)));
+    col *= 1.-vec3f(.18,.32,.43)*fox*close*smoothstep(.31,.05,edge);
     col = mix(col, mix(col, vec3f(.62, .52, .38), .38), fade);
     return cnv_print_mat(q, dims, col, soft, false);
 }
 
-fn cnv_photo_extra(q: vec2f, kind: u32, soft: f32) -> f32 {
-    var lum = .5;
-    if kind == 5u {
-        // Subject 15 (0.36 x 0.13 m, 2.77:1): Panoramic Hotel Staff Group Photo on the Terrace!
-        let p = vec2f(q.x * 2.77, q.y);
-        let mtn = .60 + .18 * exp(-3.5 * cnv_sq(p.x - .65)) + .22 * exp(-2.8 * cnv_sq(p.x - 2.15)) + .07 * (cnv_fbm2(vec2f(p.x * 2.4, 3.1)) - .5);
-        lum = mix(.86 - .12 * q.y, .46 + .16 * cnv_fbm2(p * 6.), cnv_dab(p.y - mtn, soft * 2.));
-        lum = mix(lum, .56 - .16 * smoothstep(.35, .65, abs(sin(p.x * 28.))) * smoothstep(.42, .38, p.y), cnv_dab(p.y - .46, soft * 1.2));
-        lum = mix(lum, .48 + .08 * (cnv_fbm2(vec2f(p.x * 8., p.y * 24.)) - .5), cnv_dab(p.y - .18, soft * 1.5));
-        for (var i = 0; i < 9; i++) {
-            let fi = f32(i); let fx = .42 + .24 * fi + .024 * sin(fi * 2.7);
-            let hy = .61 + .05 * sin(fi * 1.9 + .5) + .04 * f32(i == 4);
-            let sw = .098 + .014 * sin(fi * 3.1);
-            let dx = p.x - fx;
-            let sh_y = hy - .095 - 3.0 * dx * dx;
-            let bm = cnv_dab(max(abs(dx) - (sw + .018 * smoothstep(hy - .14, .08, p.y)), p.y - sh_y), soft * 1.4) * step(.06, p.y);
-            var cl = .08 + .08 * smoothstep(.08, -.08, dx);
-            if i <= 1 { cl = .72 + .14 * smoothstep(.07, -.07, dx); }
-            else if i >= 6 { cl = mix(.09, .74, cnv_dab(abs(dx) - .046, soft * 1.2) * step(p.y, hy - .19)); }
-            else { cl = mix(.07, .76, cnv_dab(abs(dx) - .022 * smoothstep(hy - .28, hy - .10, p.y), soft * 1.1) * step(hy - .28, p.y)); }
-            lum = mix(lum, cl, bm);
-            // Softly connected neck + naturally shaded oval head (no detached lollipop dots!).
-            let nm = cnv_dab(max(abs(dx) - .022, abs(p.y - (hy - .072)) - .030), soft * 1.4);
-            lum = mix(lum, .24 + .18 * smoothstep(.02, -.02, dx), nm);
-            let hd = vec2f(dx / .044, (p.y - hy) / .060);
-            let hm = 1. - smoothstep(.82, 1.08, length(hd));
-            if hm > .001 {
-                let eyes = exp(-cnv_sq((abs(hd.x) - .30) / .22) - cnv_sq((hd.y - .06) / .16));
-                let hl = (.22 + .54 * smoothstep(.75, -.65, hd.x) * smoothstep(-.7, .6, hd.y)) * (1. - .38 * eyes);
-                lum = mix(lum, mix(hl, .10, smoothstep(.40, .68, hd.y + .35 * hd.x * hd.x)), hm);
-            }
-            if i <= 1 { lum = mix(lum, .82 - .14 * smoothstep(-.03, .04, dx), cnv_dab((length(vec2f(dx / .046, (p.y - hy - .090) / .052)) - 1.) * .05, soft * 1.6)); }
-            else if i >= 6 { lum = mix(lum, .80, cnv_dab((length(vec2f(dx / .046, (p.y - hy - .054) / .018)) - 1.) * .03, soft * 1.6)); }
-        }
-    } else if kind == 6u {
-        // Subject 16 (0.24 x 0.16 m): Vintage Grand Hotel Exterior in Winter Dusk!
-        let p = vec2f(q.x * 1.50, q.y);
-        let ridge = .58 + .20 * exp(-5. * cnv_sq(p.x - 1.15)) + .14 * exp(-6. * cnv_sq(p.x - .30)) + .05 * (cnv_fbm2(vec2f(p.x * 4.5, 2.2)) - .5);
-        lum = mix(.84 - .14 * p.y, .56 + .20 * smoothstep(.58, .78, p.y), cnv_dab(p.y - ridge, soft * 1.8));
-        lum = mix(lum, .72 - .14 * (cnv_fbm2(p * 12.) - .5), cnv_dab(p.y - (.32 + .03 * sin(p.x * 2.8)), soft * 1.5));
-        let hx = p.x - .75;
-        let bldg = max(cnv_dab(cnv_sd_box(vec2f(hx, p.y - .46), vec2f(.42, .14)), soft * 1.2),
-                       max(cnv_dab(max(abs(hx) - (.42 - .35 * (p.y - .60)), max(.60 - p.y, p.y - .68)), soft * 1.2),
-                           cnv_dab((length(vec2f(hx / .095, (p.y - .68) / .095)) - 1.) * .095, soft * 1.2) * step(.68, p.y)));
-        if bldg > .001 {
-            let win = step(abs(fract(hx * 16. + .5) - .5), .20) * step(abs(fract((p.y - .34) * 14.) - .5), .26)
-                    * step(.34, p.y) * step(p.y, .58) * step(abs(hx), .39);
-            lum = mix(lum, mix(.28 + .10 * smoothstep(.35, -.35, hx), .14 + .52 * step(.45, grain(floor(vec2f(hx * 16., p.y * 14.)))), win), bldg);
-        }
-        for (var i = 0; i < 3; i++) {
-            let tx = array<f32, 3>(.12, .22, 1.38)[i]; let th = array<f32, 3>(.66, .50, .62)[i];
-            if p.y < th { lum = mix(lum, .09, cnv_dab(abs(p.x - tx) - (th - p.y) * .18 * (.65 + .65 * fibres(p * 32.)), soft * 1.6)); }
-        }
-    } else {
-        // Subject 18 (0.18 x 0.26 m): 1890s Alpine Spire Expedition Photograph!
-        let p = vec2f(q.x * .692, q.y);
-        lum = .80 - .22 * smoothstep(.42, 1., p.y) + .08 * cnv_fbm2(p * 5.);
-        let peak1 = .82 - 1.85 * abs(p.x - .36 - .05 * (p.y - .5));
-        let peak2 = .52 - 1.20 * abs(p.x - .12);
-        let spire = max(peak1, max(peak2, .28)) + .042 * (cnv_fbm2(vec2f(p.x * 14., 4.1)) - .5);
-        let sm = cnv_dab(p.y - spire, soft * 1.2);
-        if sm > .001 {
-            let lit = smoothstep(.38, .31, p.x - .05 * (p.y - .5));
-            lum = mix(lum, mix(.14, .82, smoothstep(.26, .74, lit * .82 + .42 * cnv_fbm2(p * vec2f(22., 18.)))), sm);
-        }
-        let fg = .26 + .14 * smoothstep(.45, 0., p.x) + .035 * (cnv_fbm2(vec2f(p.x * 10., 8.)) - .5);
-        lum = mix(lum, .11 + .06 * cnv_fbm2(p * 24.), cnv_dab(p.y - fg, soft * 1.4));
-        // Two tiny expedition climbers silhouetted on the foreground snow ridge.
-        for (var c = 0; c < 2; c++) {
-            let cx = select(.22, .29, c == 1); let cy = select(.34, .31, c == 1);
-            let fig = min(cnv_sd_box(p - vec2f(cx, cy), vec2f(.009, .022)), length(p - vec2f(cx, cy + .028)) - .008);
-            lum = mix(lum, .08, cnv_dab(fig, soft * 1.2));
-        }
+// Lines of stone, mansards, tall casements, iron balconies and wet setts.
+// In the boulevard negative the upper street curls over the vanishing
+// point. On the narrow railway plate only the lower street is exposed.
+fn cnv_avenue(p: vec2f, fold: bool, aa: f32) -> f32 {
+    let x = abs(p.x);
+    let cloud = cnv_fbm(p*vec2f(4.,7.));
+    var lum = .73+.39*cloud-.16*p.y;
+    let d = max(.008,x);
+    let depth = 2.7/d;
+    let h = (p.y-.425)/d + .68;
+    let stone = cnv_fbm2(p*vec2f(74.,34.));
+    let block = floor(depth*.13);
+    let course = grain(vec2f(block,sign(p.x)));
+    let cornice = 1.26+.23*course;
+    if h < cornice+.31 && h > 0. {
+        let floor_y = h*4.25;
+        let cell = vec2f(depth,floor_y);
+        let bay = abs(fract(cell)-.5);
+        let blur = clamp(aa*5./d,.014,.49);
+        let lintel = max(bay.x-.266,bay.y-.333);
+        let sash = min(bay.x-.031,abs(bay.y-.063)-.019);
+        let win = cnv_dab(max(lintel,-sash),blur);
+        let bal = cnv_dab(abs(fract(floor_y)-.137)-.047,blur);
+        let wall = .48+.18*course+.18*stone + .09*sign(p.x);
+        let glass = .044+.24*grain(floor(cell));
+        let rail = cnv_dab(abs(fract(floor_y)-.249)-.021,blur);
+        let posts = cnv_dab(max(abs(fract(depth*6.)-.5)*.17-.014,abs(fract(floor_y)-.187)-.073),blur);
+        let balcony = max(rail,posts)*step(1.,floor_y);
+        let rustication = cnv_dab(abs(fract(h*29.)-.5)*.15-.009,blur);
+        let ashlar = wall*(1.-.22*rustication-.24*step(h,.255));
+        let house = mix(ashlar,glass,win)*(.99-.47*bal-.68*balcony);
+        let roof = .114+.16*stone+.36*cnv_dab(max(bay.x-.20,abs(h-cornice-.096)*3.-.16),blur);
+        let fascia = mix(house,roof,smoothstep(cornice-.02,cornice,h));
+        let chimneys = step(.7,fract(depth*.56))*step(.52,course)*.1;
+        lum = mix(lum,fascia,cnv_dab((h-cornice-.202-chimneys)*d,aa));
+        lum *= 1.-.45*cnv_dab((abs(h-cornice)-.024)*d,aa);
+        lum = mix(lum,.83, .78*smoothstep(.26,.015,x));
+    }
+    let street = .425-p.y;
+    let cover = cnv_dab(.68*x-street,aa);
+    let z = max(.022,street);
+    let slip = cnv_fbm2(p*vec2f(57.,183.));
+    let glow = exp(-cnv_sq((x/z-.28)/.53));
+    var road = .086+.28*slip+.49*glow*(.24+slip);
+    road += .30*cnv_dab(abs(x-z*.86)-.003,aa);
+    road *= 1.-.49*cnv_dab(abs(x-z*.93)-.008,aa);
+    lum = mix(lum,road,cover);
+    if fold && p.y > .44 {
+        // The horizon bends into a second, foreshortened city plan.
+        let y = p.y-.44;
+        let u = p.x+.14*y+.56*y*y;
+        let w = .083+.84*y;
+        let plan = vec2f(u/w,1.74/w);
+        let blocks = vec2f((abs(plan.x)-.29)*2.19,plan.y*.81);
+        let id = floor(blocks);
+        let b = fract(blocks);
+        let ridges = abs(b.x-.54);
+        let roof = .13+.20*grain(id)+.16*stone+.11*step(.54,b.x)+.16*cnv_dab(ridges-.024,aa/w);
+        let lane = min(min(b.x,1.-b.x),min(b.y,1.-b.y));
+        let lights = step(.48,fract(plan.y*9.))*step(.32,fract(plan.x*23.));
+        let edge = cnv_dab(abs(b.x-.222)-.148,aa/w);
+        let blocks_lum = mix(mix(roof,.63-.32*lights,edge),.18+.33*stone,cnv_dab(lane-.062,aa/w));
+        let axis = abs(plan.x);
+        let grove = cnv_dab(length(vec2f(axis-.21,(fract(plan.y*6.)-.5)*.131))-.028-.053*stone,aa/w);
+        let avenue = .55+.22*slip-.32*grove-.27*cnv_dab(abs(axis-.145)-.012,aa/w);
+        let city = mix(avenue,blocks_lum,cnv_dab(.29-axis,aa/w));
+        let arc = y-.022-.11*abs(u)-.034*(cloud-.5);
+        let fade = smoothstep(-.02,.094,arc);
+        lum = mix(lum,city,fade*smoothstep(.74,.14,h-cornice+1.25*y)*smoothstep(.43,.26,x-y*.77));
+        // Near returns on either side of the fold catch the skylight.
+        lum = mix(lum,city,fade*smoothstep(.14,-.04,x-w*.62));
+    }
+    // A row of lit, hexagonal gas lanterns with glints down the wet paving.
+    for (var i = 0; i < 3; i++) {
+        let k = 1./(1.+f32(i)*1.06);
+        let base = select(.264,.475,fold)*k;
+        let l = vec2f(x-base,p.y-.425+.601*base)/k;
+        let tip = l.y-.346;
+        let pole = max(abs(l.x)-.005-.004*smoothstep(.082,.045,l.y),abs(l.y-.15)-.156);
+        let lantern = max(abs(l.x)-.021-.079*tip,abs(tip)-.042);
+        let cap = max(abs(l.x)*.81+tip-.067,.041-tip);
+        let bead = min(length(vec2f(l.x,tip-.072))-.006,max(abs(l.x)-.012,abs(tip+.049)-.006));
+        lum = mix(lum,.036,cnv_dab(min(min(pole,bead),min(lantern,cap)),aa/k));
+        lum += .91*cnv_dab(lantern+.005,aa/k) + .37*exp(-380.*dot(vec2f(l.x,tip),vec2f(l.x,tip)));
+        lum += .56*slip*exp(-cnv_sq(l.x/.016))*smoothstep(.01,-.054,l.y);
     }
     return lum;
+}
+
+fn cnv_locomotive(p: vec2f, aa: f32) -> f32 {
+    var lum = cnv_avenue(p,false,aa);
+    let water = cnv_fbm2(p*vec2f(34.,178.));
+    let rail = abs(abs(p.x+.027)-(.075+(.32-p.y)*.278));
+    lum = mix(lum,.045+.78*smoothstep(.001,.004,rail),cnv_dab(rail-.006,aa)*step(p.y,.32));
+    let steam = cnv_fbm(p*vec2f(10.,13.));
+    let plume = p-vec2f(-.01,.707);
+    let smoke = abs(plume.x+.59*plume.y+.086*(steam-.5))-.034-.68*plume.y;
+    lum = mix(lum,.095+.63*steam,cnv_dab(smoke+.14*(steam-.5),.058)*smoothstep(-.02,.05,plume.y));
+    let ballast = cnv_gauss(p,vec2f(-.021,.227),vec2f(.163,.046));
+    lum *= 1.-.91*ballast;
+    // Tender and cab seen a little to the right of the smokebox.
+    let c = p-vec2f(-.034,.444);
+    let cab = cnv_sd_box(c-vec2f(.057,.013),vec2f(.122,.129));
+    let roof = cnv_sd_box(c-vec2f(.057,.148),vec2f(.138,.012));
+    lum = mix(lum,.084+.09*steam,cnv_dab(min(cab,roof),aa));
+    lum += .39*cnv_dab(cnv_sd_box(c-vec2f(.139,.082),vec2f(.021,.035)),aa);
+    let stack = max(abs(c.x-.024)-.025-.15*max(c.y-.16,0.),abs(c.y-.19)-.083);
+    let chimney = .041+.32*exp(-cnv_sq((c.x-.007)*92.))+.19*cnv_dab(abs(c.y-.184)-.004,aa);
+    let rim = cnv_sd_box(c-vec2f(.024,.263),vec2f(.048,.012));
+    lum = mix(lum,chimney,cnv_dab(min(stack,rim),aa));
+    let whistle = cnv_sd_box(c-vec2f(-.068,.143),vec2f(.008,.043));
+    let valve = length(c-vec2f(-.068,.181))-.012;
+    lum = mix(lum,.061+.24*cnv_dab(c.x+.072,aa),cnv_dab(min(whistle,valve),aa));
+    let r = length(c);
+    let iron = .096+.086*steam+.18*smoothstep(.11,-.15,c.x);
+    let bolts = abs(fract(atan2(c.y,c.x+.000001)*3.8197+.5)-.5);
+    let door = iron-.14*cnv_dab(r-.115,aa)+.41*cnv_dab(abs(r-.113)-.003,aa)
+              +.47*cnv_dab(max(abs(r-.126)-.003,(bolts-.11)*.03),aa);
+    lum = mix(lum,door,cnv_dab(r-.136,aa));
+    let hub = c+vec2f(0.,.028);
+    let crank = min(cnv_sd_seg(hub,vec2f(-.033,-.019),vec2f(.033,.019)),
+                    cnv_sd_seg(hub,vec2f(.019,-.033),vec2f(-.019,.033)));
+    let latch = min(abs(length(hub)-.036),crank);
+    let hinge = cnv_sd_box(vec2f(c.x-.095,abs(hub.y)-.043),vec2f(.033,.006));
+    lum = mix(lum,.56-.27*smoothstep(-.02,.026,hub.y),cnv_dab(min(latch-.003,hinge),aa));
+    lum += .27*cnv_dab(abs(r-.134)-.0025,aa)*smoothstep(.09,-.09,c.x);
+    let light = length(c-vec2f(0.,.068));
+    lum = mix(lum,.034,cnv_dab(light-.041,aa)) + .96*cnv_dab(light-.031,aa) + .64*exp(-cnv_sq(light/.078));
+    let pilot = vec2f(abs(c.x),c.y+.17);
+    let buffer = length(pilot-vec2f(.105,.035));
+    let grill = max(pilot.x-.16-.26*pilot.y,abs(pilot.y)-.045);
+    lum = mix(lum,.061+.23*step(.79,fract(pilot.x*47.)),cnv_dab(grill,aa));
+    lum = mix(lum,.047+.27*step(.021,buffer),cnv_dab(buffer-.027,aa));
+    let bleed = cnv_gauss(vec2f(pilot.x,p.y),vec2f(.154,.268),vec2f(.085,.043));
+    lum = mix(lum,.96,.83*bleed*smoothstep(.22,.76,steam));
+    lum += .59*water*exp(-cnv_sq(c.x/.042))*smoothstep(.24,.13,p.y);
+    return lum;
+}
+
+// Iron spans diminishing in a pair of facing mirrors. The wet deck
+// repeats their silhouettes below, with broken reflections at the joins.
+fn cnv_colonnade(p: vec2f, aa: f32) -> f32 {
+    let x = abs(p.x);
+    let sky = cnv_fbm2(p*vec2f(4.,7.));
+    let wet = cnv_fbm2(p*vec2f(22.,102.));
+    let horizon = .455;
+    let y = abs(p.y-horizon)+select(.013*(wet-.5),0.,p.y>horizon);
+    let deck = p.y < horizon;
+    var lum = .76+.28*sky-.19*exp(-cnv_sq(y/.037));
+    let beam = abs(y-.415*x);
+    lum = mix(lum,.105+.17*sky,cnv_dab(.335*x-y,aa));
+    lum -= .090*step(.53,fract(x/max(y,.015)*5.));
+    lum = mix(lum,.072,cnv_dab(beam-.015,aa));
+    for (var i = 0; i < 8; i++) {
+        let s = 1./(1.+f32(i)*.67);
+        let u = x/s;
+        let v = y/s;
+        let column = max(abs(u-1.025)-.045,v-.41);
+        let inset = max(abs(u-1.025)-.019,v-.275);
+        let collar = max(abs(u-1.025)-.078,abs(v-.262)-.018);
+        let curve = .443-.235*cnv_pow(u,5.);
+        let cut = abs(v-curve)-.024;
+        let arc = max(u-.998,cut);
+        let lintel = max(u-1.13,abs(v-.47)-.024);
+        let joint = min(min(column,collar),min(arc,lintel));
+        let iron = .036+.09*step(1.02,u)+.17*cnv_dab(inset,aa/s);
+        let bolt = max(abs(v-curve)-.004,abs(fract(u*23.)-.5)*.044-.005);
+        lum = mix(lum,iron+.47*cnv_dab(bolt,aa/s),cnv_dab(joint,aa/s));
+        let pendant = max(abs(v-.361)-.062,u-.006);
+        let bulb = length(vec2f(u,v-.306));
+        lum = mix(lum,.073,cnv_dab(min(bulb-.033,pendant),aa/s));
+        lum += .87*cnv_dab(bulb-.022,aa/s);
+    }
+    if deck {
+        lum = mix(lum,.12+.43*wet,.61);
+        lum += .33*cnv_dab(abs(x-.91*y)-.006,aa);
+        lum *= 1.-.47*cnv_dab(abs(x-y)-.011,aa);
+    }
+    return lum;
+}
+
+fn cnv_snow_print(p: vec2f, aa: f32) -> f32 {
+    let snow = cnv_fbm(p*vec2f(12.,22.));
+    let ridge = .72-.43*abs(p.x+.22)+.21*(cnv_fbm(vec2f(p.x*7.,4.))-.5);
+    let crag = cnv_fbm(vec2f(p.x*22.-p.y*18.,p.y*7.));
+    let x = p.x-.099;
+    let ledge = .521-.97*max(0.,abs(x)-.318)+.082*(crag-.5);
+    var lum = mix(.93-.14*snow,.51+.38*crag,cnv_dab(p.y-ridge,aa));
+    lum = cnv_fort(vec2f(x,p.y-.51)/.755,aa/.755,lum);
+    let granite = mix(.064+.33*snow,.76+.23*snow,smoothstep(.39,.66,crag+.171+1.43*(p.y-ledge)+.34*(snow-.5)));
+    lum = mix(lum,granite,cnv_dab(p.y-ledge,aa));
+    lum = mix(lum,.88,.86*cnv_dab(p.y-.272-.114*(snow-.5),.155));
+    for (var i = 0; i < 3; i++) {
+        let j = f32(i);
+        let tree = p.x*(18.-4.*j)+3.61*j;
+        let h = (.21+.29*grain(vec2f(floor(tree),j))-.064*j)*(.51+.97*abs(p.x));
+        let branch = fibres(vec2f(p.x*106.,p.y*109.+abs(fract(tree)-.5)*4.1));
+        let d = abs(fract(tree)-.5)/(18.-4.*j) - (h-p.y)*(.033+.171*branch);
+        lum = mix(lum,.37-.15*j+.12*snow,cnv_dab(d,aa));
+    }
+    return lum;
+}
+
+fn cnv_key_print(p: vec2f, aa: f32) -> f32 {
+    let top = cnv_rot(p-vec2f(-.046,.365),.045)/.423;
+    let fluting = .12+.40*exp(-cnv_sq((p.x+.151)*7.))+.088*sin(p.x*27.);
+    let window = cnv_gauss(p,vec2f(.17,.781),vec2f(.17,.24));
+    var lum = fluting + .79*window + .09*cnv_fbm2(p*8.);
+    lum *= 1.-.43*window*max(cnv_dab(abs(p.x-.181)-.017,.021),cnv_dab(abs(p.y-.736)-.012,.026));
+    let table = cnv_dab(p.y-.462,aa*3.);
+    let varnish = cnv_fbm2(p*vec2f(7.,124.));
+    let refl = cnv_pewter(vec2f(top.x,-top.y),.022);
+    let wood = .11+.17*varnish + .26*fluting + .23*(refl.x-.37)*refl.y;
+    lum = mix(lum,wood,table);
+    lum *= 1.-.81*cnv_gauss(p,vec2f(.023,.365),vec2f(.145,.014));
+    let metal = cnv_pewter(top,aa/.423);
+    lum = mix(lum,metal.x,metal.y);
+    // Oval room fob and the pierced wards of a bit key.
+    let k = cnv_rot(p-vec2f(.117,.244),-.227);
+    let bow = length(k*vec2f(.68,1.));
+    let stem = cnv_sd_box(k+vec2f(.225,0.),vec2f(.138,.011));
+    let teeth = cnv_sd_box(k+vec2f(.313,.023),vec2f(.032,.021));
+    let bit = max(teeth,min(.006-abs(k.x+.322),-.025-k.y));
+    let key = min(stem,bit);
+    let dark = max(cnv_dab(bow-.087,.012),cnv_dab(key-.009,.012));
+    lum *= 1.-.81*dark;
+    lum = mix(lum,.29+.52*cnv_dab(abs(k.y-.004)-.004,aa),cnv_dab(key,aa));
+    let gold = .45+.36*smoothstep(.087,-.087,k.x)+.18*cnv_dab(abs(bow-.071)-.003,aa);
+    lum = mix(lum,gold,cnv_dab(bow-.081,aa));
+    let bevel = cnv_dab(abs(bow-.078)-.003,aa);
+    lum = mix(lum,.38+.49*step(0.,k.y),bevel);
+    return mix(lum,.043,cnv_number(k/.038,aa/.038));
+}
+
+fn cnv_photo(q: vec2f, subject: u32, aa: f32) -> f32 {
+    let p = q-vec2f(.5,0.);
+    switch subject {
+        case 10u: { return cnv_avenue(p*vec2f(1.556,1.),true,aa); }
+        case 11u: { return cnv_locomotive(p*vec2f(.696,1.),aa); }
+        case 15u: { return cnv_colonnade(p*vec2f(2.769,1.),aa); }
+        case 16u: { return cnv_snow_print(p*vec2f(1.5,1.),aa); }
+        default: { return cnv_key_print(p*vec2f(.692,1.),aa); }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1001,15 +1426,14 @@ fn painting_surface(v: Varying, face_n: vec3f, pixel: f32) -> CanvasFinish {
     let is_photo = subject >= 10u;
     let is_paper = is_photo || kind == 2u || kind == 8u || kind == 6u;
 
-    let needs_oil = !is_paper || (is_photo && (kind == 0u || kind == 1u));
     var oil = OilSample(vec3f(0.), 0., vec2f(1., 0.));
-    if needs_oil {
-        let drag_fade = (1. - smoothstep(.0024, .010, pixel)) * select(select(1., .22, kind == 1u), 0., is_photo);
+    if !is_paper {
+        let drag_fade = (1. - smoothstep(.0024, .010, pixel)) * select(1., .22, kind == 1u);
         let drag = (vec2f(fibres(m * vec2f(64., 22.)), fibres(m * vec2f(24., 70.))) - .5) * .0032 * drag_fade;
         let q = clamp(q_raw + drag, vec2f(.001), vec2f(.999));
         switch kind {
             case 0u: { oil = cnv_lake(q, soft); }
-            case 1u: { oil = cnv_portrait(q, pixel, is_photo || v.p.x < 0.); }
+            case 1u: { oil = cnv_portrait(q, pixel, v.p.x < 0.); }
             case 5u: { oil = cnv_clipper(q, soft); }
             default: { oil = cnv_larder(q, soft); }
         }
@@ -1018,16 +1442,7 @@ fn painting_surface(v: Varying, face_n: vec3f, pixel: f32) -> CanvasFinish {
     if is_paper {
         var col: vec3f;
         if is_photo {
-            var lum: f32;
-            if kind == 1u {
-                let oval_r = length((q_raw - vec2f(.5, .52)) / vec2f(.42, .44));
-                lum = mix(dot(oil.col, vec3f(.35, .52, .13)) * 1.18, .16 + .10 * cnv_fbm2(q_raw * 5.), smoothstep(.78, 1.08, oval_r));
-            } else if kind == 0u {
-                let jetty = cnv_dab(max(abs(q_raw.y - (.19 + .05 * (1. - q_raw.x))) - .014, q_raw.x - .92), soft * 1.2) * step(.52, q_raw.x);
-                lum = mix(dot(oil.col, vec3f(.32, .54, .14)) * 1.45, .12, jetty);
-            } else {
-                lum = cnv_photo_extra(q_raw, kind, soft);
-            }
+            let lum = cnv_photo(q_raw,subject,soft);
             col = cnv_albumen(q_raw, m, dims, lum, soft, pixel, f32(subject));
         } else if kind == 2u || kind == 8u {
             col = cnv_botanical(q_raw, m, dims, soft, pixel, kind == 8u);
