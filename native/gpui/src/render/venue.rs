@@ -85,14 +85,23 @@ pub(super) enum Zone {
     Suites = 3,
     Garage = 4,
     TerraceLow = 5,
+    /// The rooms over the kitchen, and those over the suites.
+    Library = 6,
+    Royal = 7,
 }
+const ZONES: usize = 8;
 
-#[derive(Clone, Copy)]
+/// The sightlines into one zone, each bounded by the last opening it crosses.
+#[derive(Clone)]
 enum ZoneVis {
     Open,
-    Hidden,
-    One([Vec4; 5]),
+    Through(Vec<[Vec4; 5]>),
 }
+
+/// Underside of the floor between a wing and the rooms over it, and its height
+/// halfway through the stairwell.
+const STOREY: f32 = 5.16;
+const WELL: f32 = 5.31;
 
 fn zone_of(b: Bounds) -> Zone {
     let lo = b.center - b.extent;
@@ -100,12 +109,14 @@ fn zone_of(b: Bounds) -> Zone {
     if lo.y < -0.5 {
         return Zone::Shared;
     }
+    let indoors = lo.z >= -7.86 && hi.z <= 8.86 && lo.x >= -24.5 && hi.x <= 24.5;
+    let (west, east) = (hi.x <= -10.14, lo.x >= 10.14);
     if lo.x >= -9.84 && hi.x <= 9.84 && lo.z >= -7.84 && hi.z <= 8.84 && hi.y <= 7.60 {
         Zone::Ballroom
-    } else if lo.x >= -24.5 && hi.x <= -10.14 && lo.z >= -7.86 && hi.z <= 8.86 && hi.y <= 5.22 {
-        Zone::Kitchen
-    } else if lo.x >= 10.14 && hi.x <= 24.5 && lo.z >= -7.86 && hi.z <= 8.86 && hi.y <= 5.22 {
-        Zone::Suites
+    } else if indoors && (west || east) && hi.y <= 5.22 {
+        if west { Zone::Kitchen } else { Zone::Suites }
+    } else if indoors && (west || east) && lo.y >= STOREY && hi.y <= 8.45 {
+        if west { Zone::Library } else { Zone::Royal }
     } else if lo.x >= -24.5 && hi.x <= 24.5 && lo.z >= 9.14 && hi.z <= 17.5 && hi.y <= 5.22 {
         Zone::Garage
     } else if lo.x >= -24.5 && hi.x <= 24.5 && lo.z >= -17.5 && hi.z <= -8.14 && hi.y <= 4.35 {
@@ -117,39 +128,62 @@ fn zone_of(b: Bounds) -> Zone {
 
 fn eye_zone(eye: Vec3, reflected_floor: bool) -> Option<Zone> {
     let y = if reflected_floor { eye.y.abs() } else { eye.y };
-    if !(-0.2..4.35).contains(&y) {
-        return None;
-    }
-    if (-9.65..=9.65).contains(&eye.x) && (-7.65..=8.65).contains(&eye.z) {
+    let across = (-7.65..=8.65).contains(&eye.z);
+    let wing = across && (10.35..=23.7).contains(&eye.x.abs());
+    if !(-0.2..8.2).contains(&y) {
+        None
+    } else if (-9.65..=9.65).contains(&eye.x) && across && y < 7.5 {
         Some(Zone::Ballroom)
-    } else if (-24.5..=-10.35).contains(&eye.x) && (-7.65..=8.65).contains(&eye.z) {
-        Some(Zone::Kitchen)
-    } else if (10.35..=24.5).contains(&eye.x) && (-7.65..=8.65).contains(&eye.z) {
-        Some(Zone::Suites)
-    } else if (-24.5..=24.5).contains(&eye.x) && (9.35..=17.5).contains(&eye.z) {
+    } else if wing && y < WELL {
+        Some(if eye.x < 0. {
+            Zone::Kitchen
+        } else {
+            Zone::Suites
+        })
+    } else if wing && !reflected_floor {
+        Some(if eye.x < 0. {
+            Zone::Library
+        } else {
+            Zone::Royal
+        })
+    } else if y >= 4.35 || eye.x.abs() > 24.5 {
+        None
+    } else if (9.35..=17.5).contains(&eye.z) {
         Some(Zone::Garage)
-    } else if (-24.5..=24.5).contains(&eye.x) && (-17.5..=-8.35).contains(&eye.z) {
+    } else if (-17.5..=-8.35).contains(&eye.z) {
         Some(Zone::TerraceLow)
     } else {
         None
     }
 }
 
+/// An axis-aligned opening in a wall or a floor, between the zone on its lesser
+/// side and the one on its greater side.
 #[derive(Clone, Copy)]
 struct PortalDef {
-    a: Zone,
-    b: Zone,
-    /// Axis-aligned rectangle: `(min_corner, max_corner)` on a constant X or Z wall.
+    sides: [Zone; 2],
     lo: Vec3,
     hi: Vec3,
 }
 
 impl PortalDef {
-    fn other(self, from: Zone) -> Option<Zone> {
-        if self.a == from {
-            Some(self.b)
-        } else if self.b == from {
-            Some(self.a)
+    /// Too close to the plane of an opening to tell its sides apart.
+    const NEAR: f32 = 0.15;
+
+    fn axis(self) -> Vec3 {
+        let span = self.hi - self.lo;
+        Vec3::from_array([0, 1, 2].map(|i| f32::from(span[i] < 1e-4)))
+    }
+
+    /// The zone that a straight line from the eye enters here as it leaves
+    /// `from`. It crosses the plane of the opening only once.
+    fn beyond(self, from: Zone, eye: Vec3) -> Option<Zone> {
+        let side = (eye - self.lo).dot(self.axis());
+        let [less, more] = self.sides;
+        if from == less && side < Self::NEAR {
+            Some(more)
+        } else if from == more && side > -Self::NEAR {
+            Some(less)
         } else {
             None
         }
@@ -168,33 +202,16 @@ impl PortalDef {
             return None;
         }
         let center = (self.lo + self.hi) * 0.5;
-        let x_wall = (self.hi.x - self.lo.x).abs() < 1e-4;
-        let (dist, normal, corners) = if x_wall {
-            let x = self.lo.x;
-            let s = if center.x > eye.x { 1. } else { -1. };
-            let n = Vec3::new(s, 0., 0.);
-            let corners = [
-                Vec3::new(x, self.lo.y, self.lo.z),
-                Vec3::new(x, self.lo.y, self.hi.z),
-                Vec3::new(x, self.hi.y, self.hi.z),
-                Vec3::new(x, self.hi.y, self.lo.z),
-            ];
-            ((x - eye.x).abs(), n, corners)
-        } else {
-            let z = self.lo.z;
-            let s = if center.z > eye.z { 1. } else { -1. };
-            let n = Vec3::new(0., 0., s);
-            let corners = [
-                Vec3::new(self.lo.x, self.lo.y, z),
-                Vec3::new(self.hi.x, self.lo.y, z),
-                Vec3::new(self.hi.x, self.hi.y, z),
-                Vec3::new(self.lo.x, self.hi.y, z),
-            ];
-            ((z - eye.z).abs(), n, corners)
-        };
-        if dist < 0.15 {
+        let axis = self.axis();
+        let dist = (center - eye).dot(axis);
+        if dist.abs() < Self::NEAR {
             return Some(None);
         }
+        let span = self.hi - self.lo;
+        let u = if axis.x > 0. { Vec3::Y } else { Vec3::X };
+        let v = Vec3::ONE - axis - u;
+        let corners =
+            [(0., 0.), (1., 0.), (1., 1.), (0., 1.)].map(|(a, b)| self.lo + span * (u * a + v * b));
         let to_center = center - eye;
         let mut out = [Vec4::ZERO; 5];
         for i in 0..4 {
@@ -211,33 +228,178 @@ impl PortalDef {
             let pn = pn / len;
             out[i] = pn.extend(-pn.dot(eye) + 0.01);
         }
+        let normal = axis * dist.signum();
         out[4] = normal.extend(-normal.dot(center) + 0.05);
         Some(Some(out))
     }
 }
 
+/// Every way from one zone of the hotel into the next. `high` is an eye on the
+/// gallery or above it, which also looks down through the upper windows.
+fn hotel_portals(
+    partition_closed: bool,
+    reflected_floor: bool,
+    start: Zone,
+    high: bool,
+) -> impl Iterator<Item = PortalDef> {
+    use Zone::*;
+    // A floor beyond shows in the polish as far below as its opening is tall.
+    let low = |h: f32| if reflected_floor { -h } else { -0.15 };
+    let upper = move |y: f32, h: f32| if reflected_floor && high { -h } else { y };
+    let door = |sides, [x0, x1]: [f32; 2], h: f32, z: f32| PortalDef {
+        sides,
+        lo: Vec3::new(x0, low(h), z),
+        hi: Vec3::new(x1, h, z),
+    };
+    // What lies low on the terrace shows from below only through the garden
+    // arch and its side windows. Every other line uses the glass above as well.
+    let garden = if high || start == TerraceLow {
+        ([-10.2, 10.2], 7.9)
+    } else {
+        ([-3.95, 3.95], 5.95)
+    };
+    let wing = move |s: f32, below: Zone, above: Zone| {
+        // The ballroom is west of the east wing, and east of the west one.
+        let pair = |outer: Zone| {
+            if s > 0. {
+                [Ballroom, outer]
+            } else {
+                [outer, Ballroom]
+            }
+        };
+        let side = |outer, [y0, y1]: [f32; 2], [z0, z1]: [f32; 2]| PortalDef {
+            sides: pair(outer),
+            lo: Vec3::new(10. * s, y0, z0),
+            hi: Vec3::new(10. * s, y1, z1),
+        };
+        let span = |a: f32, b: f32| [(a * s).min(b * s), (a * s).max(b * s)];
+        let far = if s > 0. {
+            [above, TerraceLow]
+        } else {
+            [TerraceLow, above]
+        };
+        let [x0, x1] = span(9.9, 15.5);
+        let [w0, w1] = span(10., 24.2);
+        [
+            side(below, [low(3.65), 3.65], [-2.35, 2.35]),
+            // From the gallery to the landing, which the wing and its rooms share.
+            side(below, [upper(3.9, 6.9), 6.9], [-1.65, 1.65]),
+            // The head of that arch, and the glass either side of it.
+            side(above, [upper(STOREY, 6.9), 6.9], [-1.65, 1.65]),
+            side(above, [upper(5.1, 7.9), 7.9], [-8.2, -2.]),
+            side(above, [upper(5.1, 7.9), 7.9], [2., 9.2]),
+            door([TerraceLow, below], span(19., 23.), 3.45, -8.),
+            door([below, Garage], span(19., 23.), 3.45, 9.),
+            PortalDef {
+                sides: [below, above],
+                lo: Vec3::new(x0, WELL, -2.4),
+                hi: Vec3::new(x1, WELL, 7.8),
+            },
+            PortalDef {
+                sides: [TerraceLow, above],
+                lo: Vec3::new(w0, upper(5.6, 8.1), -8.),
+                hi: Vec3::new(w1, 8.1, -8.),
+            },
+            // What is low to the north shows from the end windows too.
+            PortalDef {
+                sides: far,
+                lo: Vec3::new(24. * s, upper(5.6, 8.1), -8.2),
+                hi: Vec3::new(24. * s, 8.1, 9.2),
+            },
+        ]
+    };
+    // Lacquer partition at z = +9, open only when cut.
+    let partition = (!partition_closed).then(|| door([Ballroom, Garage], [-3.25, 3.25], 3.25, 9.));
+    wing(-1., Kitchen, Library)
+        .into_iter()
+        .chain(wing(1., Suites, Royal))
+        .chain([door([TerraceLow, Ballroom], garden.0, garden.1, -8.)])
+        .chain(partition)
+}
+
 /// Where the ballroom's walls let light through, each with room to spare: the
-/// garden arch with the silk over it, three doorways and the clerestories.
+/// garden arch with the silk over it, three doorways, the clerestories and the
+/// two arches from the gallery.
 fn ballroom_openings(
     partition_closed: bool,
     reflected_floor: bool,
+    high: bool,
 ) -> impl Iterator<Item = (Vec3, Vec3)> {
     // A floor outside shows in the polish as far below as its opening is tall.
     let y_lo = |h: f32| if reflected_floor { -h } else { -0.15 };
+    let glass = |y: f32, h: f32| if reflected_floor && high { -h } else { y };
     let (top, wing, north) = (7.9, 3.75, 4.35);
     [
         (Vec3::new(-4.1, y_lo(top), -8.), Vec3::new(4.1, top, -8.)),
-        (Vec3::new(-10.2, north, -8.), Vec3::new(-wing, top, -8.)),
-        (Vec3::new(wing, north, -8.), Vec3::new(10.2, top, -8.)),
-        (Vec3::new(-10.2, 5.1, 9.), Vec3::new(10.2, top, 9.)),
-        (Vec3::new(-10., 5.1, -8.2), Vec3::new(-10., top, 9.2)),
-        (Vec3::new(10., 5.1, -8.2), Vec3::new(10., top, 9.2)),
+        (
+            Vec3::new(-10.2, glass(north, top), -8.),
+            Vec3::new(-wing, top, -8.),
+        ),
+        (
+            Vec3::new(wing, glass(north, top), -8.),
+            Vec3::new(10.2, top, -8.),
+        ),
+        (
+            Vec3::new(-10.2, glass(5.1, top), 9.),
+            Vec3::new(10.2, top, 9.),
+        ),
+        (
+            Vec3::new(-10., glass(5.1, top), -8.2),
+            Vec3::new(-10., top, 9.2),
+        ),
+        (
+            Vec3::new(10., glass(5.1, top), -8.2),
+            Vec3::new(10., top, 9.2),
+        ),
+        (
+            Vec3::new(-10., glass(3.9, 6.9), -1.65),
+            Vec3::new(-10., 6.9, 1.65),
+        ),
+        (
+            Vec3::new(10., glass(3.9, 6.9), -1.65),
+            Vec3::new(10., 6.9, 1.65),
+        ),
         (Vec3::new(-10., y_lo(3.8), -2.4), Vec3::new(-10., 3.8, 2.4)),
         (Vec3::new(10., y_lo(3.8), -2.4), Vec3::new(10., 3.8, 2.4)),
         (Vec3::new(-3.4, y_lo(3.4), 9.), Vec3::new(3.4, 3.4, 9.)),
     ]
     .into_iter()
-    .take(if partition_closed { 8 } else { 9 })
+    .take(if partition_closed { 10 } else { 11 })
+}
+
+/// Follow the sightlines from one zone through its openings into the next ones,
+/// however many rooms lie in line.
+fn look(
+    vis: &mut [ZoneVis; ZONES],
+    portals: &[PortalDef],
+    eye: Vec3,
+    camera: &[Vec4],
+    from: Zone,
+    through: Option<[Vec4; 5]>,
+    path: u8,
+) {
+    let mut parent = [Vec4::W; 12];
+    parent[..camera.len()].copy_from_slice(camera);
+    if let Some(planes) = through {
+        parent[7..].copy_from_slice(&planes);
+    }
+    for p in portals {
+        let Some(next) = p.beyond(from, eye) else {
+            continue;
+        };
+        if path & (1 << next as u8) != 0 {
+            continue;
+        }
+        let Some(planes) = p.clip_planes(eye, &parent) else {
+            continue;
+        };
+        match (&mut vis[next as usize], planes) {
+            (ZoneVis::Through(ways), Some(planes)) => ways.push(planes),
+            (slot, _) => *slot = ZoneVis::Open,
+        }
+        let path = path | (1 << next as u8);
+        look(vis, portals, eye, camera, next, planes, path);
+    }
 }
 
 pub(super) struct Frustum {
@@ -246,7 +408,7 @@ pub(super) struct Frustum {
     w_plane: Vec4,
     focal_pixels: f32,
     ndc_step: Vec2,
-    zones: [ZoneVis; 6],
+    zones: [ZoneVis; ZONES],
     /// Openings of the ballroom shell in sight of an eye inside it, if it has one.
     openings: Option<Vec<[Vec4; 5]>>,
 }
@@ -281,7 +443,7 @@ impl Frustum {
             w_plane: w,
             focal_pixels: view.screen[1] * view.screen[2] * 0.5,
             ndc_step: Vec2::new(1. / view.screen[0].max(1.), 1. / view.screen[1].max(1.)),
-            zones: [ZoneVis::Open; 6],
+            zones: [const { ZoneVis::Open }; ZONES],
             openings: None,
         }
     }
@@ -303,144 +465,43 @@ impl Frustum {
         let Some(start) = eye_zone(eye, reflected_floor) else {
             return f;
         };
-        let y_lo = |h: f32| if reflected_floor { -h } else { -0.15 };
-        let portals = [
-            // Ballroom <-> Kitchen (west arch at x = -10, z in [-2.2, 2.2], h = 3.49)
-            PortalDef {
-                a: Zone::Ballroom,
-                b: Zone::Kitchen,
-                lo: Vec3::new(-10.0, y_lo(3.65), -2.35),
-                hi: Vec3::new(-10.0, 3.65, 2.35),
-            },
-            // Ballroom <-> Suites (east arch at x = +10)
-            PortalDef {
-                a: Zone::Ballroom,
-                b: Zone::Suites,
-                lo: Vec3::new(10.0, y_lo(3.65), -2.35),
-                hi: Vec3::new(10.0, 3.65, 2.35),
-            },
-            // Ballroom <-> TerraceLow (central arch + side windows at z = -8)
-            PortalDef {
-                a: Zone::Ballroom,
-                b: Zone::TerraceLow,
-                lo: Vec3::new(-3.95, y_lo(5.95), -8.0),
-                hi: Vec3::new(3.95, 5.95, -8.0),
-            },
-            // Kitchen <-> TerraceLow (north arch at x = -21, z = -8)
-            PortalDef {
-                a: Zone::Kitchen,
-                b: Zone::TerraceLow,
-                lo: Vec3::new(-23.0, y_lo(3.45), -8.0),
-                hi: Vec3::new(-19.0, 3.45, -8.0),
-            },
-            // Suites <-> TerraceLow (north arch at x = +21, z = -8)
-            PortalDef {
-                a: Zone::Suites,
-                b: Zone::TerraceLow,
-                lo: Vec3::new(19.0, y_lo(3.45), -8.0),
-                hi: Vec3::new(23.0, 3.45, -8.0),
-            },
-            // Kitchen <-> Garage (south arch at x = -21, z = +9)
-            PortalDef {
-                a: Zone::Kitchen,
-                b: Zone::Garage,
-                lo: Vec3::new(-23.0, y_lo(3.45), 9.0),
-                hi: Vec3::new(-19.0, 3.45, 9.0),
-            },
-            // Suites <-> Garage (south arch at x = +21, z = +9)
-            PortalDef {
-                a: Zone::Suites,
-                b: Zone::Garage,
-                lo: Vec3::new(19.0, y_lo(3.45), 9.0),
-                hi: Vec3::new(23.0, 3.45, 9.0),
-            },
-            // Ballroom <-> Garage (lacquer partition at z = +9, open only when cut)
-            PortalDef {
-                a: Zone::Ballroom,
-                b: Zone::Garage,
-                lo: Vec3::new(-3.25, y_lo(3.25), 9.0),
-                hi: Vec3::new(3.25, 3.25, 9.0),
-            },
-        ];
-        let active = if partition_closed {
-            &portals[..7]
-        } else {
-            &portals[..]
-        };
-        let mut vis = [ZoneVis::Hidden; 6];
-        vis[Zone::Shared as usize] = ZoneVis::Open;
-        vis[start as usize] = ZoneVis::Open;
-        // From the terrace, rays looking up through the north clerestory can see
-        // the upper ballroom ceiling and chandeliers, so keep Ballroom open.
-        if start == Zone::TerraceLow {
-            vis[Zone::Ballroom as usize] = ZoneVis::Open;
-        }
-        let merge = |slot: &mut ZoneVis, next: Option<[Vec4; 5]>| {
-            *slot = match (*slot, next) {
-                (ZoneVis::Open, _) | (_, None) => ZoneVis::Open,
-                (ZoneVis::Hidden, Some(p)) => ZoneVis::One(p),
-                (ZoneVis::One(_), Some(_)) => ZoneVis::Open,
-            };
-        };
+        let high = eye.y.abs() >= 3.8;
+        let portals: Vec<_> =
+            hotel_portals(partition_closed, reflected_floor, start, high).collect();
         // Use the 6 view-frustum planes (exclude clip plane) when checking
         // doorway visibility on floor reflections so floor-bounced portals pass.
-        let cam_planes: &[Vec4] = if reflected_floor {
-            &f.planes[..6]
-        } else {
-            &f.planes[..]
-        };
-        // Hop 1: portals adjacent to the eye's room.
-        let mut hop1: Vec<(Zone, Option<[Vec4; 5]>)> = Vec::new();
-        for &p in active {
-            let Some(next) = p.other(start) else {
-                continue;
-            };
-            if let Some(planes) = p.clip_planes(eye, cam_planes) {
-                merge(&mut vis[next as usize], planes);
-                hop1.push((next, planes));
-            }
+        let camera = &f.planes[..if reflected_floor { 6 } else { 7 }];
+        let mut vis = [const { ZoneVis::Through(vec![]) }; ZONES];
+        vis[Zone::Shared as usize] = ZoneVis::Open;
+        vis[start as usize] = ZoneVis::Open;
+        // The polish folds a line down the stairwell back on itself.
+        if reflected_floor && high {
+            vis[Zone::Library as usize] = ZoneVis::Open;
+            vis[Zone::Royal as usize] = ZoneVis::Open;
         }
-        // If TerraceLow opened Ballroom via clerestory, also check Ballroom's
-        // outgoing portals against the camera frustum.
-        if start == Zone::TerraceLow {
-            hop1.push((Zone::Ballroom, None));
-        }
-        // Hop 2: sightlines straight through an adjacent room (e.g. Terrace -> Kitchen -> Garage).
-        for (mid, mid_planes) in hop1 {
-            let mut combined = [Vec4::ZERO; 11];
-            let parent: &[Vec4] = if let Some(mp) = mid_planes {
-                combined[..6].copy_from_slice(&f.planes[..6]);
-                combined[6..11].copy_from_slice(&mp);
-                &combined[..]
-            } else {
-                cam_planes
-            };
-            for &p in active {
-                let Some(next) = p.other(mid) else {
-                    continue;
-                };
-                if next == start {
-                    continue;
-                }
-                if let Some(planes) = p.clip_planes(eye, parent) {
-                    merge(&mut vis[next as usize], planes);
-                }
-            }
-        }
-        f.zones = vis;
-        if start == Zone::Ballroom {
-            f.openings = ballroom_openings(partition_closed, reflected_floor)
+        look(
+            &mut vis,
+            &portals,
+            eye,
+            camera,
+            start,
+            None,
+            1 << start as u8,
+        );
+        let openings = (start == Zone::Ballroom).then(|| {
+            ballroom_openings(partition_closed, reflected_floor, high)
                 .filter_map(|(lo, hi)| {
                     PortalDef {
-                        a: Zone::Ballroom,
-                        b: Zone::Shared,
+                        sides: [Zone::Shared; 2],
                         lo,
                         hi,
                     }
-                    .clip_planes(eye, cam_planes)
+                    .clip_planes(eye, camera)
                 })
-                .collect();
-        }
+                .collect::<Option<_>>()
+        });
+        f.zones = vis;
+        f.openings = openings.flatten();
         f
     }
 
@@ -456,10 +517,9 @@ impl Frustum {
     }
 
     pub(super) fn sees_zone(&self, zone: Zone, b: Bounds) -> bool {
-        match self.zones[zone as usize] {
+        match &self.zones[zone as usize] {
             ZoneVis::Open => true,
-            ZoneVis::Hidden => false,
-            ZoneVis::One(ref planes) => b.intersects(planes),
+            ZoneVis::Through(ways) => ways.iter().any(|planes| b.intersects(planes)),
         }
     }
 
@@ -499,7 +559,7 @@ impl Frustum {
             w_plane: w,
             focal_pixels: f32::MAX,
             ndc_step: Vec2::ZERO,
-            zones: [ZoneVis::Open; 6],
+            zones: [const { ZoneVis::Open }; ZONES],
             openings: None,
         }
     }
@@ -1735,18 +1795,25 @@ mod tests {
         assert!(!key.sees_skin(Some(point(vec3(0., 1., 24.)))));
     }
 
+    fn view_at(eye: Vec3, target: Vec3) -> Frame {
+        let proj = Mat4::perspective_rh(59_f32.to_radians(), 1.6, 0.05, 160.);
+        Frame {
+            vp: proj * Mat4::look_at_rh(eye, target, Vec3::Y),
+            eye_time: eye.extend(0.),
+            screen: [2263., 1414., 1.77, 0.],
+            clip: Vec4::W,
+            ..Frame::zeroed()
+        }
+    }
+    /// Whether the portals let an eye that looks straight at a point see it.
+    fn shows(eye: Vec3, to: Vec3) -> bool {
+        let f = Frustum::with_hotel_portals(&view_at(eye, to), None, true, false);
+        let b = point(to);
+        f.sees_zone(zone_of(b), b) && f.sees(b)
+    }
+
     #[test]
     fn hotel_portals_cull_hidden_rooms_and_preserve_doorways_and_clerestories() {
-        let view_at = |eye: Vec3, target: Vec3| {
-            let proj = Mat4::perspective_rh(59_f32.to_radians(), 1.6, 0.05, 160.);
-            Frame {
-                vp: proj * Mat4::look_at_rh(eye, target, Vec3::Y),
-                eye_time: eye.extend(0.),
-                screen: [2263., 1414., 1.77, 0.],
-                clip: Vec4::W,
-                ..Frame::zeroed()
-            }
-        };
         // 01-arrival: looking north through the ballroom arch.
         let arrival = view_at(vec3(0., 1.63, 7.5), vec3(0., 1.45, -4.));
         let f = Frustum::with_hotel_portals(&arrival, None, true, false);
@@ -1803,8 +1870,77 @@ mod tests {
         let ft = Frustum::with_hotel_portals(&terrace_south, None, true, false);
         assert!(ft.sees_zone(Zone::Kitchen, point(vec3(-21., 1., 0.))));
         assert!(ft.sees_zone(Zone::Garage, point(vec3(-21., 1., 13.))));
-        assert!(ft.sees_zone(Zone::Ballroom, point(vec3(0., 6., 0.))));
         assert!(ft.sees(point(vec3(-21., 1., 9.5))));
+        // The solid north wall hides the ballroom from there, and its clerestory
+        // shows the ceiling to whoever stands below.
+        assert!(!ft.sees_zone(Zone::Ballroom, point(vec3(0., 6., 0.))));
+        let below = view_at(vec3(-5., 1.63, -12.), vec3(-5., 7.2, -7.));
+        let fb = Frustum::with_hotel_portals(&below, None, true, false);
+        assert!(fb.sees_zone(Zone::Ballroom, point(vec3(-5., 7.2, -7.))));
+    }
+
+    #[test]
+    fn each_storey_shows_only_through_its_openings() {
+        // From the ballroom floor: the gallery, and a ceiling beyond its arch.
+        let arrival = vec3(0., 1.63, 7.5);
+        assert!(shows(arrival, vec3(8.7, 5., -2.)));
+        assert!(shows(arrival, vec3(-15., 8.2, -5.)));
+        assert!(!shows(arrival, vec3(-17., 6.2, 0.)));
+        assert!(!shows(arrival, vec3(17., 6.2, -6.)));
+        // Across from one gallery: into the rooms and the wing over the way.
+        let gallery = vec3(8.8, 5.63, 5.);
+        assert!(shows(gallery, vec3(-17., 6.2, 0.)));
+        assert!(shows(gallery, vec3(-17., 1., 0.)));
+        assert!(!shows(gallery, vec3(-17., 1., -6.)));
+        assert!(!shows(gallery, vec3(0., 1., 13.)));
+        // Down from a room: to the ballroom, the terrace and the foot of its stairs.
+        assert!(shows(vec3(17., 7.1, 0.), vec3(-9., 0.5, 0.)));
+        assert!(shows(vec3(20., 7.1, -7.), vec3(20., 0.5, -17.)));
+        assert!(!shows(vec3(20., 7.1, -4.), vec3(20., 0.5, -12.)));
+        assert!(shows(vec3(13.5, 7.1, 3.), vec3(12., 1., 5.)));
+        assert!(!shows(vec3(17., 7.1, 0.), vec3(20., 1., 0.)));
+        // And back up the stairwell.
+        assert!(shows(vec3(14., 1.65, 3.), vec3(13., 7., 3.5)));
+        assert!(!shows(vec3(20., 1.65, 3.), vec3(20., 7., 3.)));
+    }
+
+    /// Nothing that a clear line joins to the eye may go missing.
+    #[test]
+    fn portals_keep_whatever_no_wall_hides_on_either_storey() {
+        let g = crate::game::Game::new(1737324).unwrap();
+        let solids: Vec<_> = (g.hotel.solids.iter())
+            // The clerestories stop a body, but not the eye.
+            .filter(|s| s.size.y != 2.5)
+            .collect();
+        // A low-discrepancy walk over both storeys and the ground outside.
+        let spot = |i: usize, seed: f32| {
+            let t = Vec3::splat(seed) + i as f32 * vec3(0.819_172_5, 0.671_043_6, 0.549_700_5);
+            (t - t.floor()) * vec3(47.6, 8.1, 34.) + vec3(-23.8, 0.1, -17.)
+        };
+        let mut clear = [[0; ZONES]; ZONES];
+        for i in 0..60_000 {
+            let (eye, to) = (spot(i, 0.5), spot(i * 7 + 3, 0.137));
+            let Some(start) = eye_zone(eye, false) else {
+                continue;
+            };
+            if solids.iter().any(|s| s.hit_fraction(eye, to).is_some()) {
+                continue;
+            }
+            let zone = zone_of(point(to));
+            clear[start as usize][zone as usize] += 1;
+            assert!(shows(eye, to), "{start:?} {eye} lost {zone:?} {to}");
+        }
+        for (from, to) in [
+            (Zone::Ballroom, Zone::Library),
+            (Zone::Royal, Zone::Ballroom),
+            (Zone::Suites, Zone::Royal),
+            (Zone::Library, Zone::Kitchen),
+        ] {
+            assert!(
+                clear[from as usize][to as usize] > 0,
+                "no lines from {from:?} to {to:?}"
+            );
+        }
     }
 
     #[test]

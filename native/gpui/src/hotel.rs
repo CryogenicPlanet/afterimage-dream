@@ -30,6 +30,8 @@ pub(crate) mod service;
 pub(crate) mod spots;
 #[path = "terrace.rs"]
 mod terrace;
+#[path = "upstairs.rs"]
+mod upstairs;
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -41,8 +43,9 @@ use std::{
 
 const CRAFT_CACHE_ENTRIES: usize = 48;
 const CRAFT_CACHE_BYTES: usize = 16 * 1024 * 1024;
-/// Ceiling cross-beam Z lines spaced so all three chandeliers (-4.0, 2.1, 7.7)
-/// hang dead-centre from their own gilded coffer rosettes instead of piercing beams.
+/// Ceiling cross-beam Z lines spaced so all three chandeliers (-4.0, 2.1, 5.15, or
+/// 7.7 under the inverted ballroom) hang dead-centre from their own gilded coffer
+/// rosettes instead of piercing beams.
 const COFFER_ROWS: [f32; 7] = [-7.9, -5.8, -2.2, 0.3, 3.9, 6.4, 9.0];
 
 struct SliceEq<'a>(&'a [u8]);
@@ -242,6 +245,8 @@ fn damask(wood: Paint) -> Paint {
     let dye = |c: f32| (grey + (c - grey) * 2.1).clamp(0.08, 1.) * 0.92;
     Paint([dye(r), dye(g), dye(b), a], [0.5, 0., 0., 15.])
 }
+/// Frosted glass with a lamp behind it.
+const ALABASTER: Paint = Paint::new(0xffe1b0, 0.34, 0.08, 0.55, 4.);
 /// Lamplight for a room people dress for, and for one they work in.
 const WARM: Vec3 = vec3(1., 0.60, 0.33);
 const COLD: Vec3 = vec3(1., 0.89, 0.76);
@@ -371,14 +376,18 @@ impl Hotel {
             crate::mezzanine::build(&mut h);
         }
         h.apply_party_chair_pulls();
-        h.wings(w.balcony);
+        h.wings(w.balcony, w.environment.mezzanine);
         h.dress(d);
         h.partition(&w.cuts);
         for s in &d.screens {
-            let (mut z, mut depth) = (s.z, s.depth);
+            let (mut x, mut z, mut depth) = (s.x, s.z, s.depth);
+            // The south half of each wing keeps a way open to the foot of its stairs.
+            if z > 0. {
+                x = x.signum() * x.abs().max(14.);
+            }
             // Keep kitchen partition screens clear of the north and south marble buffet counters
             // (x in [-19.05, -12.95], |z| in [4.54, 6.26]).
-            if s.x < -12.75 {
+            if x < -12.75 {
                 let limit = 4.48;
                 let lo = (z - depth * 0.5).max(-limit);
                 let hi = (z + depth * 0.5).min(limit);
@@ -388,7 +397,7 @@ impl Hotel {
                 }
             }
             h.panel(
-                s.x,
+                x,
                 z,
                 depth,
                 3.05,
@@ -398,6 +407,10 @@ impl Hotel {
         }
         for p in &w.props {
             h.prop(p);
+        }
+        // The inverted ballroom opens where the gallery and its stairs stand.
+        if !w.environment.mezzanine {
+            h.upstairs();
         }
         h
     }
@@ -1117,7 +1130,10 @@ impl Hotel {
         });
         if !mirror {
             for s in [-1., 1.] {
-                self.clerestory(vec3(10. * s, 5.28, 0.5), -s * FRAC_PI_2, 17., 2.44, 8);
+                // An arch opens between them, from the gallery to the stairs.
+                for (z, w) in [(-5.1, 5.8), (5.6, 6.8)] {
+                    self.clerestory(vec3(10. * s, 5.28, z), -s * FRAC_PI_2, w, 2.44, 3);
+                }
                 self.clerestory(vec3(6.91 * s, 4.52, -8.), 0., 6.18, 3.19, 3);
             }
             self.clerestory(vec3(0., 5.28, 9.), PI, 20., 2.44, 10);
@@ -1175,7 +1191,14 @@ impl Hotel {
             self.panel(s * 6.53, 9., 6.94, 5.3, INK, Mount::Front);
             self.arch(10. * s, 0., 2.2, 2.7, 0.79, true);
             self.spandrel(10. * s, 0., 2.2, 2.7, 0.79, 3.57, true, wing);
-            self.lintel(vec3(10. * s, 3.57, 0.), 4.4, 1.74, true, wing);
+            if mirror {
+                self.lintel(vec3(10. * s, 3.57, 0.), 4.4, 1.74, true, wing);
+            } else {
+                // The gallery hides the rest, and an arch stands on it.
+                let tall = upstairs::GALLERY - 3.57;
+                let mid = vec3(10. * s, 3.57 + tall * 0.5, 0.);
+                self.block(mid, vec3(0.32, tall, 4.4), wing);
+            }
             // Veined porphyry stone threshold and brass expansion strips bridging
             // the raw seam between ballroom marble and the kitchen/suites floors.
             self.room
@@ -1187,24 +1210,32 @@ impl Hotel {
                     GOLD,
                 );
             }
-            self.sign(
-                if s < 0. { 1 } else { 2 },
-                vec3(9.79 * s, 3.924, 0.),
-                -s * FRAC_PI_2,
-                1.2,
-            );
-            self.sign(4, vec3(10.22 * s, 3.924, 0.), s * FRAC_PI_2, 1.2);
+            if mirror {
+                self.sign(
+                    if s < 0. { 1 } else { 2 },
+                    vec3(9.79 * s, 3.924, 0.),
+                    -s * FRAC_PI_2,
+                    1.2,
+                );
+                self.sign(4, vec3(10.22 * s, 3.924, 0.), s * FRAC_PI_2, 1.2);
+            }
             for z in [-8., -4.1, 4.1, 9.] {
                 self.column(10. * s, z);
             }
             for z in [-7.5, 8.5] {
                 let p = vec3(3.65 * s, 0., z);
-                self.block(p + Vec3::Y * 2.5, vec3(0.28, 5., 0.28), GOLD);
+                // The south pair carries the gallery.
+                let tall = if mirror || z < 0. {
+                    5.
+                } else {
+                    upstairs::UNDER
+                };
+                self.block(p + Vec3::Y * tall * 0.5, vec3(0.28, tall, 0.28), GOLD);
                 // One rope of flowers winds up each post.
                 self.room.garland(
                     |t| {
                         let out = radial(s * (t * 9.4 + z));
-                        (p + out * 0.17 + Vec3::Y * (0.14 + 4.2 * t), out)
+                        (p + out * 0.17 + Vec3::Y * (0.14 + 0.84 * tall * t), out)
                     },
                     0.125,
                     92,
@@ -1275,18 +1306,18 @@ impl Hotel {
                     GOLD,
                 );
             }
+            // Matching gilded rod, finials and pelmet box for Kitchen & Suites arch drapes.
+            let s_rod_y = if mirror { 4.99 } else { upstairs::UNDER - 0.19 };
             for dir in [-1., 1.] {
                 self.room.put(
                     Shape::Velvet,
                     transform(
                         vec3(9.75 * s, 0., 2.33 * dir),
-                        vec3(1.13, 5.04, 1.),
+                        vec3(1.13, s_rod_y + 0.05, 1.),
                         Quat::from_rotation_y(-s * FRAC_PI_2),
                     ),
                     SILK,
                 );
-                // Matching gilded rod, finials and pelmet box for Kitchen & Suites arch drapes.
-                let s_rod_y = 4.99;
                 self.room.rod(
                     vec3(9.74 * s, s_rod_y, 2.33 * dir - 0.70),
                     vec3(9.74 * s, s_rod_y, 2.33 * dir + 0.70),
@@ -1309,13 +1340,13 @@ impl Hotel {
                     );
                 }
                 self.room.block(
-                    vec3(9.73 * s, 5.01, 2.33 * dir),
+                    vec3(9.73 * s, s_rod_y + 0.02, 2.33 * dir),
                     vec3(0.32, 0.175, 1.38),
                     TIMBER,
                 );
                 for dy in [-0.090, 0.090] {
                     self.room.block(
-                        vec3(9.72 * s, 5.01 + dy, 2.33 * dir),
+                        vec3(9.72 * s, s_rod_y + 0.02 + dy, 2.33 * dir),
                         vec3(0.35, 0.024, 1.42),
                         GOLD,
                     );
@@ -1374,9 +1405,9 @@ impl Hotel {
         if !mirror {
             for z in COFFER_ROWS {
                 self.room
-                    .block(vec3(0., 7.3, z), vec3(20.6, 0.66, 0.35), CREAM);
+                    .block(vec3(0., 7.3, z), vec3(20., 0.66, 0.35), CREAM);
                 self.room
-                    .block(vec3(0., 6.96, z), vec3(20.6, 0.054, 0.39), GOLD);
+                    .block(vec3(0., 6.96, z), vec3(20., 0.054, 0.39), GOLD);
                 // Keep four interior fairy-light strings well clear of the end walls.
                 if !(-6.0..=4.5).contains(&z) {
                     continue;
@@ -1403,7 +1434,7 @@ impl Hotel {
         }
         // The last one stands behind whoever comes in, and lights the faces
         // that turn to greet them.
-        for z in [-4., 2.1, 7.7] {
+        for z in [-4., 2.1, if mirror { 7.7 } else { 5.15 }] {
             let bottom = if z < 0. { 4.15 } else { 3.85 };
             self.fixture("chandelier", vec3(0., bottom, z), Access::Removable, |h| {
                 if mirror {
@@ -1446,7 +1477,7 @@ impl Hotel {
             self.room.petal_shade(p);
         }
     }
-    fn wings(&mut self, balcony: bool) {
+    fn wings(&mut self, balcony: bool, mirror: bool) {
         self.fixture("floor", vec3(0., 0., -12.5), Access::Finish, |h| {
             h.room.block(
                 vec3(0., -0.04, -12.5),
@@ -1473,8 +1504,10 @@ impl Hotel {
                     Paint::new(if s < 0. { 0x74838a } else { 0x7a6047 }, 0.54, 0., 0., 1.),
                 );
             });
-            self.room
-                .block(vec3(17. * s, 5.3, 0.5), vec3(14., 0.26, 17.), PLASTER);
+            if mirror {
+                self.room
+                    .block(vec3(17. * s, 5.3, 0.5), vec3(14., 0.26, 17.), PLASTER);
+            }
             self.panel(23.965 * s, 0.5, 17., 5.3, wing, Mount::Side);
             self.panel(24. * s, 13., 8., 5.3, INK, Mount::Side);
             for z in [-8., 9.] {
@@ -1533,8 +1566,13 @@ impl Hotel {
             }
             for i in 0..7 {
                 let z = 0.5 + (i as f32 - 3.) * 2.3;
-                self.room
-                    .block(vec3(17. * s, 5.06, z), vec3(13.7, 0.22, 0.19), CREAM);
+                // Beams stop at the stairwell.
+                let near = if mirror { 10.15 } else { upstairs::beam(z) };
+                self.room.block(
+                    vec3((near + 23.85) * 0.5 * s, 5.06, z),
+                    vec3(23.85 - near, 0.22, 0.19),
+                    CREAM,
+                );
             }
             for i in 0..5 {
                 let x = s * (1.5 + 4.5 * i as f32);
@@ -1610,7 +1648,6 @@ impl Hotel {
         });
         // Warm Art Deco alabaster ceiling pendants along the suites gallery so the floor,
         // runner, benches, luggage and cream ceiling carry genuine warm night bounce light.
-        let frosted = Paint::new(0xffe1b0, 0.34, 0.08, 0.55, 4.);
         for &(x, z, power) in &[
             (19.6, -4.1, 3.3_f32),
             (19.6, 0.5, 3.3_f32),
@@ -1618,20 +1655,7 @@ impl Hotel {
             (14.5, -1.8, 2.1_f32),
             (14.5, 2.8, 2.1_f32),
         ] {
-            let drop = 3.92;
-            self.room.disc(vec3(x, 4.94, z), 0.11, 0.04, GOLD);
-            self.room.rod(vec3(x, 4.94, z), vec3(x, drop + 0.18, z), 0.011, BRONZE);
-            self.room.disc(vec3(x, drop + 0.17, z), 0.27, 0.028, GOLD);
-            self.room
-                .oval(vec3(x, drop + 0.07, z), vec3(0.24, 0.14, 0.24), frosted);
-            self.room.oval(vec3(x, drop - 0.08, z), Vec3::splat(0.032), GOLD);
-            self.lamp(
-                vec3(x, drop - 0.14, z),
-                WARM * power,
-                Vec3::ZERO,
-                10.5,
-                0.72,
-            );
+            self.alabaster(vec3(x, 4.94, z), 1.02, power);
         }
         // The lamps on the two hall tables light their marble tops, legs and floor below
         // without blowing out the silk damask behind the shade.
@@ -1788,6 +1812,17 @@ impl Hotel {
     fn car(&mut self, base: Vec3, seed: u32) {
         assert!(self.asset("car", seed, at(base, PI)));
         self.room.shade(base + Vec3::Y * 0.017, 3.4, 6.41);
+    }
+    /// A frosted bowl on a rod, hung this far below the ceiling.
+    fn alabaster(&mut self, top: Vec3, hang: f32, power: f32) {
+        let p = top - Vec3::Y * hang;
+        self.room.disc(top, 0.11, 0.04, GOLD);
+        self.room.rod(top, p + Vec3::Y * 0.18, 0.011, BRONZE);
+        self.room.disc(p + Vec3::Y * 0.17, 0.27, 0.028, GOLD);
+        self.room
+            .oval(p + Vec3::Y * 0.07, vec3(0.24, 0.14, 0.24), ALABASTER);
+        self.room.oval(p - Vec3::Y * 0.08, Vec3::splat(0.032), GOLD);
+        self.lamp(p - Vec3::Y * 0.14, WARM * power, Vec3::ZERO, 10.5, 0.72);
     }
     fn buffet(&mut self, z: f32) {
         self.block(vec3(-16., 0.472, z), vec3(6., 0.944, 1.6), TIMBER);
