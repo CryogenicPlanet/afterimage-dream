@@ -104,16 +104,24 @@ impl Set {
             .map(|w| &w.room)
             .or_else(|| SCRIPT.room(self.depth))
     }
-    pub fn spawn(&self, id: usize, nav: &Routes) -> Option<(Vec2, &'static str, f32)> {
+    fn place_floor(&self, id: &str) -> f32 {
+        self.memory.map_or(0., |world| world.place_floor(id))
+    }
+    pub fn spawn(&self, id: usize, nav: &Routes) -> Option<(Vec2, &'static str, f32, f32)> {
         let room = self.room()?;
         if !self.present[id] {
-            return Some((vec2(-96., -96.), "", f32::INFINITY));
+            return Some((vec2(-96., -96.), "", f32::INFINITY, 0.));
         }
         if id < 8 {
             let part = room.resident(NAMES[id]).unwrap();
             let p = Vec2::from_array(room.places[&part.stops[0]].at);
-            let p = if nav.clear(p) { p } else { nav.nearest(p) };
-            return Some((p, part.role.as_str(), part.dwell));
+            let floor = self.place_floor(&part.stops[0]);
+            let p = if floor > 0. || nav.clear(p) {
+                p
+            } else {
+                nav.nearest(p)
+            };
+            return Some((p, part.role.as_str(), part.dwell, floor));
         }
         let stops: &[&str] = if self.memory.is_some() {
             &crate::memory::WATCHERS
@@ -122,11 +130,14 @@ impl Set {
         } else {
             &["gate", "post", "far", "waiting", "bench"]
         };
-        let p = room.places[stops[id - 8]].at;
+        let name = stops[id - 8];
+        let floor = self.place_floor(name);
+        let p = Vec2::from_array(room.places[name].at);
         Some((
-            nav.nearest(Vec2::from_array(p)),
+            if floor > 0. { p } else { nav.nearest(p) },
             "Waiting",
             3. + 1.7 * (id - 8) as f32,
+            floor,
         ))
     }
     pub fn working(&self, id: usize) -> bool {
@@ -407,7 +418,12 @@ impl Game {
             "flowers" => "Tending the flowers",
             _ => "Walking",
         };
-        if !self.go(id, p, action, wait + now.min(1.)) {
+        if !self.go_3d(
+            id,
+            xz(p, self.set.place_floor(mark)),
+            action,
+            wait + now.min(1.),
+        ) {
             self.people[id].next = now + 2.;
         }
     }
@@ -427,19 +443,19 @@ impl Game {
             // Show the clue from across the room. Fade its halo before
             // approaching so it never obscures the actual object.
             if !self.remembered() {
-                let distance = self.camera.p.distance(world.mark());
+                let distance = xz(self.camera.p, self.feet).distance(world.mark_3d());
                 let glow = ((distance - 1.8) / 3.5).clamp(0., 1.);
                 if glow > 0. {
                     let [r, g, b, _] = crate::geometry::rgb(world.accent);
                     let hue = vec3(r, g, b);
-                    let p = crate::data::xz(world.mark(), 1.36);
+                    let p = world.mark_3d() + Vec3::Y * 1.36;
                     points.push(LightPoint::new(p, (hue + 0.13) * glow * 0.69, 1.22));
                     points.push(LightPoint::new(p, vec3(0.69, 0.57, 0.41) * glow, 0.24));
                 }
             }
             return;
         }
-        if self.set.room().is_none() && self.frame.is_none() && self.dream.index == 1 {
+        if self.has_strongbox() {
             // Level 2 (The Glass Negative): brass-bound darkroom strongbox
             // sealing the Suite 302 receipt until cracked with a dream power.
             let suite = crate::geometry::at(vec3(23.395, 0., -1.75), -1.37);
@@ -626,6 +642,7 @@ impl Game {
         }
         if self.set.depth == Depth::Hotel
             && self.mood.environment.mezzanine
+            && self.feet < 2.2
             && self.excursion.is_none()
         {
             let p = crate::mezzanine::MOUTH;
@@ -644,7 +661,8 @@ impl Game {
         }
         let room = self.set.room()?;
         for (id, place) in &room.places {
-            if place.label.is_empty() {
+            let floor = self.set.place_floor(id);
+            if place.label.is_empty() || (self.feet - floor).abs() >= 2.2 {
                 continue;
             }
             let p = Vec2::from_array(place.at);
@@ -658,7 +676,7 @@ impl Game {
             // across the room must agree about the print in Ada's hands.
             let visible = match id.as_str() {
                 "cabinet" if self.set.drawer => self.sees_clue(slot(&SCRIPT.keeper)),
-                _ => self.sight(eye, xz(p, 1.32)),
+                _ => self.sight(eye, xz(p, floor + 1.32)),
             };
             if visible {
                 let label = match id.as_str() {

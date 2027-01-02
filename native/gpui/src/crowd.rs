@@ -4,11 +4,11 @@ use crate::{
     data::*,
     game::{DT, Game, clearance},
     geometry::hash,
-    navigation::Routes,
+    navigation::{BODY_HEIGHT, FOOT_RADIUS, Routes, Solid},
     wardrobe::{CAST, model_id},
 };
 use dream_scenery::piano::STAND_Z;
-use glam::{Vec2, Vec3Swizzles, vec2};
+use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -45,6 +45,7 @@ static HOUSE: LazyLock<House> = LazyLock::new(|| {
 #[derive(Default)]
 pub struct Intent {
     next: usize,
+    pub(crate) goal_floor: f32,
     face: Option<Vec2>,
     gesture: Gesture,
     velocity: Vec2,
@@ -269,6 +270,16 @@ impl Game {
     pub fn landing(&self, id: usize, around: Vec2, radius: f32) -> Option<Vec2> {
         self.landing_where(id, around, radius, |_| true)
     }
+    pub(crate) fn landing_3d_where(
+        &self,
+        id: usize,
+        at: Vec3,
+        radius: f32,
+        accept: impl Fn(Vec2) -> bool,
+    ) -> Option<Vec3> {
+        self.preferred_landing(id, at, radius, accept, |_| 1.)
+            .map(|p| xz(p, at.y))
+    }
     pub(crate) fn landing_where(
         &self,
         id: usize,
@@ -276,7 +287,7 @@ impl Game {
         radius: f32,
         accept: impl Fn(Vec2) -> bool,
     ) -> Option<Vec2> {
-        self.preferred_landing(id, around, radius, accept, |_| 1.)
+        self.preferred_landing(id, xz(around, 0.), radius, accept, |_| 1.)
     }
 
     // Search once. A fully preferred spot ends the search, otherwise
@@ -284,23 +295,33 @@ impl Game {
     fn preferred_landing(
         &self,
         id: usize,
-        around: Vec2,
+        around: Vec3,
         radius: f32,
         accept: impl Fn(Vec2) -> bool,
         prefer: impl Fn(Vec2) -> f32,
     ) -> Option<Vec2> {
         let start = self.party.route_origin(id).unwrap_or(self.people[id].pos);
+        let origin = self.nav.route_position(start, self.people[id].floor);
         let mut best = None;
         let mut score = -1.;
         for k in 0..42 {
             let a = k as f32 * 2.4 + id as f32 * 0.55;
-            let v = around + heading(a) * radius * (k as f32 / 41.).sqrt();
-            if !self.nav.clear(v)
+            let v = around.xz() + heading(a) * radius * (k as f32 / 41.).sqrt();
+            if !self.nav.floor_clear(v, around.y)
                 || !accept(v)
-                || v.distance(self.camera.p) < clearance(id) + 0.12
+                || ((self.feet - around.y).abs() < BODY_HEIGHT
+                    && v.distance(self.camera.p) < clearance(id) + 0.12)
                 || self.people.iter().enumerate().any(|(j, p)| {
                     id != j
                         && self.alive(j)
+                        && (around.y
+                            - if p.route.is_empty() {
+                                p.floor
+                            } else {
+                                p.intent.goal_floor
+                            })
+                        .abs()
+                            < BODY_HEIGHT
                         && p.route.first().unwrap_or(&p.pos).distance_squared(v) < 0.93
                 })
                 || self.director.current.as_ref().is_some_and(|r| {
@@ -312,7 +333,7 @@ impl Game {
                 continue;
             }
             let value = prefer(v);
-            if value > score && self.nav.approach(start, v).is_some() {
+            if value > score && self.nav.path_3d(origin, xz(v, around.y)).is_some() {
                 if value >= 1. {
                     return Some(v);
                 }
@@ -457,7 +478,7 @@ impl Game {
             } else {
                 // Prefer a different part of the same stop. Never block an
                 // otherwise valid route just because two guests look alike.
-                self.preferred_landing(id, p, 2.9, open, |q| {
+                self.preferred_landing(id, xz(p, 0.), 2.9, open, |q| {
                     self.people
                         .iter()
                         .enumerate()
@@ -536,7 +557,10 @@ impl Game {
                 continue;
             }
             let d = b.pos.distance_squared(a.pos);
-            if d < nearest && self.nav.straight(a.pos, b.pos) {
+            if d < nearest
+                && (a.floor - b.floor).abs() < 0.8
+                && self.nav.walk_level(a.pos, b.pos, a.floor)
+            {
                 nearest = d;
                 other = Some(b.pos);
             }
@@ -766,7 +790,9 @@ impl Game {
                 count += 1;
             }
         };
-        add(self.camera.p, self.personal_space(i), Vec2::ZERO);
+        if (a.floor - self.feet).abs() < BODY_HEIGHT {
+            add(self.camera.p, self.personal_space(i), Vec2::ZERO);
+        }
         if !hunt && !self.mood.fire {
             let (dragons, dn) = self.active_dragon_sites();
             for &site in &dragons[..dn] {
@@ -814,7 +840,7 @@ impl Game {
             }
         }
         for (j, b) in self.people.iter().enumerate() {
-            if i != j && self.alive(j) {
+            if i != j && self.alive(j) && (a.floor - b.floor).abs() < BODY_HEIGHT {
                 add(
                     b.pos,
                     separation(i, j),
@@ -828,7 +854,9 @@ impl Game {
         }
         let near = &near[..count];
         let direction = delta.normalize_or_zero();
-        let inside = !self.nav.clear(at);
+        let on_floor = self.nav.route_position(at, a.floor).y;
+        let elevated = on_floor > Solid::STEP_OVER || a.intent.goal_floor > Solid::STEP_OVER;
+        let inside = !elevated && !self.nav.clear(at);
         let preferred = a.intent.detour;
         let mut best = at;
         let mut winning = f32::NEG_INFINITY;
@@ -845,12 +873,23 @@ impl Game {
                 rotations[k as usize].rotate(direction)
             };
             let q = at + v * max;
-            let step = self.nav.step_floor(q, crate::navigation::FOOT_RADIUS);
-            if !(self.nav.clear(q) || (inside && self.nav.player(q, 0.)))
-                || (step > 0.
-                    && (step > self.headroom(q)
-                        || !self.doorway_clear(q, step)
-                        || !self.nav.body_clear(q, step, 0.33)))
+            let step = if elevated {
+                let Some(y) = self.nav.guest_step(q, a.floor) else {
+                    continue;
+                };
+                y
+            } else {
+                if !(self.nav.clear(q) || (inside && self.nav.player(q, 0.))) {
+                    continue;
+                }
+                let y = self.nav.step_floor(q, FOOT_RADIUS);
+                if y > 0. && !self.nav.body_clear(q, y, 0.33) {
+                    continue;
+                }
+                y
+            };
+            if step > 0.
+                && (step > self.headroom_at(q, step, BODY_HEIGHT) || !self.doorway_clear(q, step))
             {
                 continue;
             }
@@ -858,7 +897,7 @@ impl Game {
             if preferred != 0 && side != preferred && side != 0 {
                 score -= 0.23
             }
-            if k != 0 && !inside && !self.nav.clear(at + v * preview.min(0.26)) {
+            if k != 0 && !inside && !self.nav.floor_clear(at + v * preview.min(0.26), on_floor) {
                 score -= 0.63;
             }
             for b in near {
@@ -912,7 +951,8 @@ impl Game {
         }
         // Skip a missed intermediate waypoint once the following leg is
         // accessible. Keep the final sub-cell approach exact for interactions.
-        let shortcut = a.route.len() > 1
+        let shortcut = !elevated
+            && a.route.len() > 1
             && distance < 0.90
             && self.nav.planned_portal(&a.route).is_none()
             && {
@@ -945,7 +985,10 @@ impl Game {
     /// A walk that ends early still takes a step to stop.
     pub(crate) fn coast(&mut self, i: usize) {
         let a = &self.people[i];
-        if a.speed == 0. || a.floor > 0. || a.intent.velocity.length_squared() < 1e-6 {
+        if a.speed == 0.
+            || a.intent.velocity.length_squared() < 1e-6
+            || a.floor > self.nav.support_floor(a.pos, a.floor, FOOT_RADIUS) + 1e-4
+        {
             let a = &mut self.people[i];
             a.intent.velocity = Vec2::ZERO;
             a.accelerate(0.);
@@ -961,16 +1004,18 @@ impl Game {
         let dir = a.intent.velocity.normalize();
         let q = at + dir * (speed * DT);
         let apart = |p: Vec2, r: f32| q.distance(p) >= r.min(at.distance(p));
-        let clear = self.nav.clear(q)
-            && self.nav.step_floor(q, crate::navigation::FOOT_RADIUS) == 0.
-            && self.doorway_clear(q, 0.)
-            && !self.fleet.blocked(q, 0.)
-            && apart(self.camera.p, self.personal_space(i))
-            && self
-                .people
-                .iter()
-                .enumerate()
-                .all(|(j, b)| i == j || !self.alive(j) || apart(b.pos, separation(i, j)));
+        let clear = self.nav.guest_step(q, a.floor).is_some_and(|y| {
+            y <= self.headroom_at(q, y, BODY_HEIGHT)
+                && self.doorway_clear(q, y)
+                && !self.fleet.blocked(q, y)
+        }) && ((a.floor - self.feet).abs() >= BODY_HEIGHT
+            || apart(self.camera.p, self.personal_space(i)))
+            && self.people.iter().enumerate().all(|(j, b)| {
+                i == j
+                    || !self.alive(j)
+                    || (b.floor - a.floor).abs() >= BODY_HEIGHT
+                    || apart(b.pos, separation(i, j))
+            });
         let a = &mut self.people[i];
         if clear {
             a.pos = q;
@@ -1013,10 +1058,14 @@ impl Game {
             }
         }
         self.shot_avoid(i, at, dest, &mut avoid);
-        let path = self
-            .nav
-            .around(at, dest, &avoid)
-            .or_else(|| self.nav.route(at, dest));
+        let from = self.nav.route_position(at, a.floor);
+        let path = if from.y > Solid::STEP_OVER || a.intent.goal_floor > Solid::STEP_OVER {
+            self.nav.path_3d(from, xz(dest, a.intent.goal_floor))
+        } else {
+            self.nav
+                .around(at, dest, &avoid)
+                .or_else(|| self.nav.route(at, dest))
+        };
         let a = &mut self.people[i];
         if let Some(route) = path {
             a.route = route;
@@ -1081,6 +1130,8 @@ impl Game {
         for j in 0..CAST {
             let b = &self.people[j];
             if walker == Some(j)
+                || (walker.map_or(self.feet, |i| self.people[i].floor) - b.floor).abs()
+                    >= BODY_HEIGHT
                 || !self.alive(j)
                 || b.frozen()
                 || b.hunter.is_some()
@@ -1129,12 +1180,14 @@ impl Game {
             for offset in destinations {
                 let q = pos + offset;
                 if q.distance(end) < room - 0.02
-                    || q.distance(self.camera.p) < clearance(j) + 0.12
+                    || ((b.floor - self.feet).abs() < BODY_HEIGHT
+                        && q.distance(self.camera.p) < clearance(j) + 0.12)
                     || !self.shot_clear(q)
-                    || !self.nav.straight(pos, q)
+                    || !self.nav.walk_level(pos, q, b.floor)
                     || self.people.iter().enumerate().any(|(k, a)| {
                         self.alive(k)
                             && k != j
+                            && (a.floor - b.floor).abs() < BODY_HEIGHT
                             && (a.pos.distance(q) < 0.75
                                 || a.route.first().is_some_and(|p| p.distance(q) < 0.76))
                     })
@@ -1145,6 +1198,7 @@ impl Game {
                 b.route.push(q);
                 b.next = b.next.max(now + 1.4);
                 b.intent.cancel();
+                b.intent.goal_floor = b.floor;
                 b.intent.face = Some(from);
                 break;
             }
@@ -1225,5 +1279,57 @@ mod seating_tests {
             }
         }
         assert!(missed.is_empty(), "missed follow-ups {missed:?}");
+    }
+}
+
+#[cfg(test)]
+mod stories {
+    use super::*;
+    use glam::vec3;
+
+    #[test]
+    fn guest_follows_stairs_around_a_wall_and_replans_mid_flight() {
+        let mut g = crate::game::stories::building();
+        g.hotel.solids.push(crate::navigation::Solid::new(
+            vec3(2., 5., 1.),
+            vec3(0.3, 2.3, 1.7),
+        ));
+        g.replan();
+        let i = 2;
+        g.set.present[i] = true;
+        g.people[i].pos = vec2(0., 11.);
+        g.camera.p = vec2(4., 1.);
+        for goal in [vec3(4., 3.85, 1.), vec3(0., 0., 11.)] {
+            assert!(g.go_3d(i, goal, "Patrol", 120.));
+            let mut replanned = false;
+            for _ in 0..1300 {
+                let Some(&waypoint) = g.people[i].route.last() else {
+                    break;
+                };
+                let (pos, y) = (g.people[i].pos, g.people[i].floor);
+                g.walk_actor(i, waypoint);
+                g.avoid_motion(i, pos);
+                assert!((g.people[i].floor - y).abs() < 0.20);
+                if !replanned && (1.8..2.2).contains(&y) {
+                    g.replan();
+                    replanned = true;
+                }
+            }
+            let a = &g.people[i];
+            assert!(
+                replanned && a.route.is_empty() && xz(a.pos, a.floor).distance(goal) < 0.02,
+                "guest at {:?} -> {goal}, remaining {:?}",
+                xz(a.pos, a.floor),
+                a.route
+            );
+            if goal.y > 0. {
+                assert!(!g.can_talk(i));
+                assert!(!g.sight_of_player(i));
+                g.people[i].speed = 1.;
+                g.people[i].intent.velocity = Vec2::X;
+                g.coast(i);
+                assert!(g.people[i].pos.x > goal.x);
+            }
+        }
     }
 }

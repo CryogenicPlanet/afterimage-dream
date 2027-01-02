@@ -38,9 +38,9 @@ impl Routes {
                 let through = center - normal * REACH;
                 let out = link.exit.p + link.exit.normal() * (side * REACH);
                 if self.clear(near)
-                    && self.floor_clear(near, through)
+                    && self.ground_segment(near, through)
                     && self.clear(link.exit.p)
-                    && self.floor_clear(link.exit.p, out)
+                    && self.ground_segment(link.exit.p, out)
                 {
                     self.gates.push(Gate {
                         center,

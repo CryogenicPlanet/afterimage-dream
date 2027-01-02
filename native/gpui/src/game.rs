@@ -9,13 +9,13 @@ use crate::{
     journal::Journal,
     journey::{Journey, Set},
     native::Reception,
-    navigation::Routes,
+    navigation::{BODY_HEIGHT, FOOT_RADIUS, Routes, STEP_DOWN, Solid},
     stage::{Camera, View},
     wardrobe::{CAST, Motion, stance, waltz},
 };
 use anyhow::{Result, ensure};
 use dream_layers::Depth;
-use glam::{Vec2, Vec3Swizzles, vec2};
+use glam::{Vec2, Vec3, Vec3Swizzles, vec2};
 use std::{
     collections::BTreeSet,
     f32::consts::PI,
@@ -205,7 +205,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood, groups: &[Vec2]) -> [Pe
         };
         let (p, yaw) = if let Some(at) = station {
             (at, PI)
-        } else if let Some((at, _, _)) = start {
+        } else if let Some((at, ..)) = start {
             (at, bearing(-at))
         } else if let Some(&at) = starts.get(i) {
             let pos = nav.nearest(at);
@@ -219,6 +219,7 @@ fn cast(seed: u32, nav: &Routes, set: &Set, mood: &Mood, groups: &[Vec2]) -> [Pe
             fallen: false,
             motion: Motion {
                 pos: p,
+                floor: start.map_or(0., |s| s.3),
                 yaw,
                 seated: if station.is_some() { 1. } else { 0. },
                 gesture: if station.is_some() {
@@ -370,10 +371,11 @@ impl Game {
             if let Some(world) = set.memory {
                 mood.snow = world.snow;
                 if let Some(panel) = world.panel() {
-                    mood.props.push(Prop {
-                        house: true,
-                        ..Prop::new("wall", panel.x, panel.y)
-                    });
+                    let mut wall = Prop::new("wall", panel.x, panel.y);
+                    wall.house = true;
+                    let floor = world.place_floor("seam");
+                    wall.finish.lift = (floor > 0.).then_some(floor);
+                    mood.props.push(wall);
                 }
             }
         }
@@ -599,6 +601,7 @@ impl Game {
             let pitch = self.camera.pitch;
             let eye = self.camera.eye - a.floor;
             if d < 6.
+                && (a.floor - self.feet).abs() < 2.2
                 && aim > 0.72
                 && score < best
                 && pitch >= (0.62 - eye).atan2(d) - 0.37
@@ -615,6 +618,7 @@ impl Game {
         i < 8
             && self.alive(i)
             && !self.people[i].frozen()
+            && (self.people[i].floor - self.feet).abs() < 2.2
             && self.camera.p.distance(self.people[i].pos) < 3.5
             && self.visible_at(self.people[i].pos, self.people[i].floor)
     }
@@ -666,7 +670,7 @@ impl Game {
         }
         let ground = self
             .nav
-            .step_floor(self.camera.p, crate::navigation::FOOT_RADIUS);
+            .support_floor(self.camera.p, self.feet, FOOT_RADIUS);
         let footing = (self.feet <= ground + 1e-4
             || self.fleet.supported(self.camera.p, self.feet))
             && self.lift == 0.;
@@ -805,17 +809,14 @@ impl Game {
         true
     }
     pub fn walk(&mut self, d: Vec2) -> f32 {
-        let foot = crate::navigation::FOOT_RADIUS;
-        let on_step = self.lift == 0.
-            && self.feet > 0.
-            && self.feet <= self.nav.step_floor(self.camera.p, foot) + 1e-4
-            && !self.fleet.supported(self.camera.p, self.feet);
+        let foot = FOOT_RADIUS;
         let count = walk_steps(d);
         let mut step = d / count as f32;
         let passages = self.crossings;
         let mut travel = 0.;
         for _ in 0..count {
             let start = self.camera.p;
+            let start_feet = self.feet;
             slide(step, |part, probe| {
                 let current = self.camera.p;
                 let p = current + part;
@@ -823,25 +824,31 @@ impl Game {
                 // furniture when gravity draws it back to the floor.
                 // Once our feet clear a sill, the landing can be lower.
                 // Keep altitude for a jump, a vehicle or a portal crossing.
-                let floor = self.nav.step_floor(p, foot);
-                let next_feet = if on_step && passages == self.crossings {
-                    floor
-                } else {
-                    self.feet.max(floor)
-                };
-                let clear = next_feet <= self.headroom(p)
+                let floor = self.nav.support_floor(p, self.feet, foot);
+                let descend = floor < self.feet
+                    && floor >= self.feet - STEP_DOWN
+                    && self.lift == 0.
+                    && passages == self.crossings
+                    && self.feet <= self.nav.support_floor(current, self.feet, foot) + 1e-4
+                    && !self.fleet.supported(current, self.feet);
+                let next_feet = if descend { floor } else { self.feet.max(floor) };
+                let clear = next_feet <= self.headroom_at(p, next_feet, self.player_height())
                     && self.doorway_clear(p, next_feet)
-                    && self.nav.player(p, 0.)
+                    && self
+                        .nav
+                        .player(p, if floor <= Solid::STEP_OVER { 0. } else { floor })
                     && self.nav.player(p, next_feet)
                     && self.people.iter().enumerate().all(|(i, a)| {
                         // Someone barring the way is not a corner to slip around.
                         !self.alive(i)
+                            || (a.floor - next_feet).abs() >= BODY_HEIGHT
                             || probe && (a.hunter.is_some() || self.unrest.intercepted(i))
                             || p.distance(a.pos)
                                 >= self.personal_space(i).min(current.distance(a.pos))
                     });
                 if clear && !probe {
                     self.camera.p = p;
+                    self.feet = next_feet;
                 }
                 clear
             });
@@ -851,13 +858,14 @@ impl Game {
             }
             if let Some((link, c)) = crate::portal::nearest(
                 &self.mood.environment.portals,
-                xz(start, self.feet),
+                xz(start, start_feet),
                 xz(end, self.feet),
                 0.22,
                 1.77,
             ) {
                 if !self.cross_player(link, c) {
                     self.camera.p = start;
+                    self.feet = start_feet;
                     break;
                 }
                 step = link.vector(step);
@@ -865,9 +873,10 @@ impl Game {
                 // The usual whole-tick vehicle sweep cannot span two rooms.
                 // Check each remaining sprint step in the destination instead.
                 let Some((feet, lift)) =
-                    self.portal_landing(xz(start, self.feet), xz(end, self.feet), None, self.lift)
+                    self.portal_landing(xz(start, start_feet), xz(end, self.feet), None, self.lift)
                 else {
                     self.camera.p = start;
+                    self.feet = start_feet;
                     break;
                 };
                 self.feet = feet;
@@ -881,15 +890,29 @@ impl Game {
         self.stance.eye() + 0.15
     }
     pub(crate) fn headroom(&self, p: Vec2) -> f32 {
+        self.headroom_at(p, self.feet, self.player_height())
+    }
+    pub(crate) fn headroom_at(&self, p: Vec2, feet: f32, height: f32) -> f32 {
         use dream_layers::SceneStyle;
         let ceiling = match self.set.room().map(|r| r.style) {
+            // The old hotel profile describes only ground-floor doorways.
+            None if feet > Solid::STEP_OVER
+                && (!self.nav.stairs.is_empty()
+                    || self.nav.support_floor(p, feet, FOOT_RADIUS) > Solid::STEP_OVER) =>
+            {
+                12.5
+            }
             None => headroom(p),
             Some(SceneStyle::Rail) => 2.86 + (1. - (p.x / 7.29).powi(2)).max(0.).sqrt() * 4.37,
             Some(SceneStyle::Conservatory) => {
                 1.81 + (1. - (p.x / 5.29).powi(2)).max(0.).sqrt() * 3.3
             }
-            Some(SceneStyle::Pavilion) => 4.68,
+            Some(SceneStyle::Pavilion) => 12.5,
         };
+        let ceiling = self
+            .nav
+            .ceiling_above(p, feet, FOOT_RADIUS)
+            .map_or(ceiling, |bottom| ceiling.min(bottom - height));
         self.mood
             .environment
             .portals
@@ -899,11 +922,11 @@ impl Game {
             .fold(ceiling, f32::min)
     }
     fn move_player(&mut self) {
-        let foot = crate::navigation::FOOT_RADIUS;
+        let foot = FOOT_RADIUS;
         let start = self.camera;
         let fall = -self.lift;
         let at = xz(self.camera.p, self.feet);
-        let prev_ground = self.nav.step_floor(self.camera.p, foot);
+        let prev_ground = self.nav.support_floor(self.camera.p, self.feet, foot);
         let grounded_floor = self.feet <= prev_ground + 1e-4 && self.lift == 0.;
         let f = heading(self.camera.yaw);
         self.stance.step(self.input.crouch);
@@ -935,9 +958,10 @@ impl Game {
                 self.lift = 0.;
             }
         }
-        if self
-            .world
-            .bump(self.camera.p, self.velocity, DT, self.mood.gravity)
+        if self.feet < BODY_HEIGHT
+            && self
+                .world
+                .bump(self.camera.p, self.velocity, DT, self.mood.gravity)
         {
             self.record("Physics", "The player knocked over a candelabra.");
             self.signal_from(self.camera.p, "The stranger knocks over a candelabra.");
@@ -955,7 +979,7 @@ impl Game {
         if passages == self.crossings && lost.length() > 0.35 * delta.length() {
             self.bump(lost);
         }
-        let ground = self.nav.step_floor(self.camera.p, foot);
+        let ground = self.nav.support_floor(self.camera.p, self.feet, foot);
         if self.feet < ground {
             self.feet = ground.min(self.headroom(self.camera.p).max(0.));
             if self.lift < 0. {
@@ -964,6 +988,7 @@ impl Game {
         } else if grounded_floor
             && self.lift == 0.
             && self.feet > ground
+            && self.feet - ground <= STEP_DOWN
             && passages == self.crossings
             && !self.fleet.supported(self.camera.p, self.feet)
         {
@@ -993,20 +1018,24 @@ impl Game {
                             self.lift = 0.;
                         }
                     }
-                } else if self.nav.player(next.xz(), 0.)
+                } else if self
+                    .nav
+                    .player(next.xz(), self.nav.support_floor(next.xz(), next.y, foot))
                     && self.nav.player(next.xz(), next.y)
                     && self.doorway_clear(next.xz(), next.y)
                     && self.nav.line(at + glam::Vec3::Y, next + glam::Vec3::Y)
                 {
                     self.camera.p = next.xz();
-                    let next_ground = self.nav.step_floor(next.xz(), foot);
-                    self.feet = next
-                        .y
-                        .clamp(next_ground, self.headroom(next.xz()).max(next_ground));
+                    let next_ground = self.nav.support_floor(next.xz(), next.y, foot);
+                    self.feet = next.y.clamp(
+                        next_ground,
+                        self.headroom_at(next.xz(), next.y, self.player_height())
+                            .max(next_ground),
+                    );
                 }
             }
         }
-        let ground = self.nav.step_floor(self.camera.p, foot);
+        let ground = self.nav.support_floor(self.camera.p, self.feet, foot);
         let air = self.feet - ground;
         let air = if air < 1e-4 || carried || self.fleet.supported(self.camera.p, self.feet) {
             0.
@@ -1035,11 +1064,25 @@ impl Game {
                 gravity: self.mood.gravity,
                 ground: &|p| {
                     self.nav
-                        .step_floor(p, 0.05)
+                        .support_floor(p, self.feet, 0.05)
                         .max(crate::wardrobe::footing(p))
                 },
             },
         );
+    }
+    pub fn safe_floor(&self) -> f32 {
+        self.set
+            .memory
+            .map_or(0., |world| world.place_floor("memory"))
+    }
+    /// Physical strike point, above the finished floor.
+    pub fn safe_position_3d(&self) -> Option<Vec3> {
+        let offset = if self.set.memory.is_some() {
+            1.25
+        } else {
+            0.25
+        };
+        Some(xz(self.safe_position()?, self.safe_floor() + offset))
     }
     /// Targetable safe, or its position for the sound of an opened lock.
     pub fn safe_position(&self) -> Option<Vec2> {
@@ -1047,15 +1090,18 @@ impl Game {
             // This also feeds the Architect prompt and the local blast target.
             return (self.safe_opened || self.sees_vault(world, 3.)).then(|| world.mark());
         }
-        if self.set.room().is_none() && self.frame.is_none() && self.dream.index == 1 {
+        if self.has_strongbox() && (self.safe_opened || self.feet < 2.2) {
             return Some(vec2(23.395, -1.75));
         }
         None
     }
+    pub(crate) fn has_strongbox(&self) -> bool {
+        self.set.room().is_none() && self.frame.is_none() && self.dream.index == 1
+    }
     /// True while a subconscious safe (in a personal dream) or the Level 2
     /// darkroom strongbox is still sealed and waiting for a dream power to crack it.
     pub fn has_sealed_safe(&self) -> bool {
-        !self.safe_opened && (self.set.memory.is_some() || self.safe_position().is_some())
+        !self.safe_opened && (self.set.memory.is_some() || self.has_strongbox())
     }
     /// Crack the active layer's safe if a genuine dream-shaping edit or tool hit
     /// affects it, alerting nearby subconscious projections.
@@ -1065,10 +1111,11 @@ impl Game {
         global_bend: bool,
         facts: &mut crate::perception::Changes,
     ) -> bool {
-        if !self.has_sealed_safe() {
+        if !self.has_sealed_safe() || (self.feet - self.safe_floor()).abs() >= 2.2 {
             return false;
         }
         let in_memory = self.set.memory.is_some();
+        let floor = self.safe_floor();
         let pos = if let Some(world) = self.set.memory {
             if !self.sees_vault(world, 3.) && !self.vault_passage_open(world) {
                 return false;
@@ -1098,7 +1145,9 @@ impl Game {
         self.emit_sound(
             crate::sound::SoundCue {
                 kind: crate::sound::SoundKind::Metal,
-                at: Some(crate::data::xz(pos, if in_memory { 1.25 } else { 0.25 }).to_array()),
+                at: Some(
+                    crate::data::xz(pos, floor + if in_memory { 1.25 } else { 0.25 }).to_array(),
+                ),
                 slot: None,
                 range: 14.,
                 volume: 0.9,
@@ -1148,19 +1197,26 @@ impl Game {
         }
     }
     pub fn go(&mut self, i: usize, target: Vec2, activity: &str, wait: f32) -> bool {
+        self.go_3d(i, xz(target, 0.), activity, wait)
+    }
+    pub fn go_3d(&mut self, i: usize, target: Vec3, activity: &str, wait: f32) -> bool {
         if !self.alive(i) || self.people[i].frozen() {
             return false;
         }
         let origin = self.party.route_origin(i).unwrap_or(self.people[i].pos);
-        let Some(path) = self.nav.route(origin, target) else {
+        let Some(path) = self.nav.path_3d(
+            self.nav.route_position(origin, self.people[i].floor),
+            target,
+        ) else {
             return false;
         };
         let until = self.time() + wait;
         self.people[i].direct(path, activity, until);
+        self.people[i].intent.goal_floor = target.y;
         if i < 8 {
             self.record(
                 NAMES[i],
-                &format!("{activity} → {}", self.area_label(target)),
+                &format!("{activity} → {}", self.area_label(target.xz())),
             );
         }
         true
@@ -1221,25 +1277,31 @@ impl Game {
             if self.set.shoot.is_some() && self.set.stepped_aside[i] {
                 return;
             }
-            let target = match who {
-                Follow::Player => self.camera.p,
-                Follow::Guest(j) => self.people[j].pos,
+            let (target, feet) = match who {
+                Follow::Player => (self.camera.p, self.feet),
+                Follow::Guest(j) => (self.people[j].pos, self.people[j].floor),
             };
             // A moving guest changes course. Follow to their visible side,
             // not an old waypoint or a point across a thin partition.
             if (self.step_no + i as u32).is_multiple_of(18) {
                 let p = self.people[i].pos;
-                if p.distance(target) < 1.87 && self.nav.line(xz(p, 1.5), xz(target, 1.5)) {
+                let from = self.nav.route_position(p, self.people[i].floor);
+                let floor = self.nav.route_position(target, feet).y;
+                let visible = |q, y: f32| {
+                    (y - floor).abs() < 0.8
+                        && self.nav.line(xz(q, y + 1.5), xz(target, floor + 1.5))
+                };
+                if p.distance(target) < 1.87 && visible(p, from.y) {
                     self.people[i].route.clear();
                 } else if self.people[i].route.first().is_none_or(|&q| {
-                    q.distance(target) > 2.15 || !self.nav.line(xz(q, 1.5), xz(target, 1.5))
+                    q.distance(target) > 2.15 || !visible(q, self.people[i].intent.goal_floor)
                 }) {
                     let trail = target + (p - target).normalize_or_zero() * 1.33;
-                    if let Some(goal) = self.landing_where(i, trail, 2.85, |q| {
-                        (1.06..=2.12).contains(&q.distance(target))
-                            && self.nav.line(xz(q, 1.5), xz(target, 1.5))
+                    if let Some(goal) = self.landing_3d_where(i, xz(trail, floor), 2.85, |q| {
+                        (1.06..=2.12).contains(&q.distance(target)) && visible(q, floor)
                     }) {
-                        self.people[i].route = self.nav.approach(p, goal).unwrap_or_default();
+                        self.people[i].route = self.nav.path_3d(from, goal).unwrap_or_default();
+                        self.people[i].intent.goal_floor = floor;
                     }
                 }
             }
@@ -2140,5 +2202,106 @@ mod story_tests {
         assert!(g.mood.environment.fold.is_some());
         assert!(g.excursion.is_none());
         assert_eq!(g.camera.p, before_pos);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod stories {
+    use super::*;
+    use glam::vec3;
+
+    pub(crate) fn building() -> Game {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        g.set.present.fill(false);
+        g.world.stands.clear();
+        let mut h = Hotel::default();
+        h.staircase(vec3(0., 0., 9.), vec3(0., 3.85, 3.), 1.8);
+        assert_eq!(h.solids.len(), 20);
+        h.deck(0., 3.85, 1., 10., 0.25, 4.);
+        h.staircase(vec3(0., 3.85, -1.), vec3(0., 7.7, -7.), 1.8);
+        h.deck(0., 7.7, -9., 10., 0.25, 4.);
+        h.solids.push(Solid::base(0., 1., 3., 3.2, 0.35));
+        g.hotel = h;
+        g.replan();
+        g.camera.p = vec2(0., 10.);
+        g.camera.yaw = 0.;
+        g
+    }
+
+    #[test]
+    fn forward_only_climbs_two_flights_and_returns_without_jumping() {
+        let mut g = building();
+        let start = xz(g.camera.p, 0.);
+        let end = vec3(0., 7.7, -9.);
+        for (a, b) in [(start, end), (end, start)] {
+            let route = g.nav.path_3d(a, b).unwrap();
+            assert_eq!(route[0], b.xz());
+            for stair in &g.nav.stairs {
+                assert!(route.contains(&stair.top.xz()));
+            }
+        }
+        g.input.forward = 1.;
+        for (direction, goal, floor) in [(-1., -9., 7.7), (1., 10., 0.)] {
+            g.camera.yaw = if direction < 0. { 0. } else { PI };
+            for _ in 0..650 {
+                let previous = g.feet;
+                g.move_player();
+                assert!(
+                    (g.feet - previous).abs() < 0.20,
+                    "{} -> {} at {:?}",
+                    previous,
+                    g.feet,
+                    g.camera.p
+                );
+                assert_eq!(g.lift, 0.);
+                if (g.camera.p.y - 1.).abs() < 0.2 {
+                    assert!((g.feet - 3.85).abs() < 0.001);
+                }
+                if (g.camera.p.y - goal) * direction >= 0. {
+                    break;
+                }
+            }
+            assert!(
+                (g.camera.p.y - goal).abs() < 0.1,
+                "stalled at {:?}, y={}",
+                g.camera.p,
+                g.feet
+            );
+            assert!((g.feet - floor).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn walking_under_a_gallery_then_jumping_hits_its_underside() {
+        let mut g = building();
+        g.camera.p = vec2(3., 4.);
+        assert!(g.walk(-Vec2::Y * 3.) > 2.99);
+        assert_eq!(g.feet, 0.);
+        g.mood.gravity = 0.15;
+        g.jump();
+        let mut peak = 0_f32;
+        for _ in 0..240 {
+            g.move_player();
+            peak = peak.max(g.feet);
+            assert!(g.feet + g.player_height() <= 3.6001);
+        }
+        assert!((peak + g.player_height() - 3.6).abs() < 1e-4);
+        assert_eq!(g.feet, 0.);
+    }
+
+    #[test]
+    fn an_open_edge_starts_a_fall_instead_of_snapping_to_ground() {
+        let mut g = building();
+        g.camera.p = vec2(4.5, 1.);
+        g.feet = 3.85;
+        assert!(g.walk(Vec2::X) > 0.99);
+        assert!((g.feet - 3.85).abs() < 0.001);
+        g.move_player();
+        assert!(g.feet > 3.8 && g.lift < 0.);
+        for _ in 0..70 {
+            g.move_player();
+        }
+        assert_eq!((g.feet, g.lift), (0., 0.));
     }
 }

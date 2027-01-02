@@ -1,24 +1,31 @@
 //! One set of metre-space boxes supplies physics, body clearance, sight rays
 //! and a half-metre Detour occupancy mesh. The final approach stays sub-cell.
 mod shortcuts;
+mod stairs;
 use crate::{
     native::MeshNav,
     portal::{Link, Pair},
 };
 use anyhow::{Result, ensure};
 use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
+pub use stairs::StairLink;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Solid {
     pub center: Vec3,
     pub size: Vec3,
     pub step: bool,
+    pub walkable: bool,
     // A live rigid body reserves placement space but can be pushed aside on foot.
     pub movable: bool,
     pub radius: f32,
 }
 /// Foot stance radius used to sample low step-over floor details underfoot.
 pub(crate) const FOOT_RADIUS: f32 = 0.16;
+
+pub const STEP_UP: f32 = 0.36;
+pub const STEP_DOWN: f32 = 0.38;
+pub const BODY_HEIGHT: f32 = 1.77;
 
 impl Solid {
     /// Shallow floor covers (carpets, woven runners, portal sills) that
@@ -33,18 +40,13 @@ impl Solid {
             center,
             size,
             step: false,
+            walkable: false,
             movable: false,
             radius: 0.,
         }
     }
     pub fn base(x: f32, z: f32, width: f32, height: f32, depth: f32) -> Self {
-        Self {
-            center: vec3(x, height * 0.5, z),
-            size: vec3(width, height, depth),
-            step: false,
-            movable: false,
-            radius: 0.,
-        }
+        Self::new(vec3(x, height * 0.5, z), vec3(width, height, depth))
     }
     pub fn with_radius(mut self, radius: f32) -> Self {
         self.radius = radius;
@@ -54,6 +56,11 @@ impl Solid {
     /// stays within `STEP_OVER`. Taller solids remain regular obstacles.
     pub fn as_step(mut self) -> Self {
         self.step = self.top() <= Self::STEP_OVER;
+        self
+    }
+    /// Architectural support, independent of the ground-only sill allowance.
+    pub fn as_deck(mut self) -> Self {
+        self.walkable = true;
         self
     }
     pub fn top(&self) -> f32 {
@@ -72,12 +79,12 @@ impl Solid {
         self.step && self.top() <= Self::STEP_OVER
     }
     pub fn blocks_walk(&self, y: f32) -> bool {
-        self.above_floor(y) && !self.step_over()
+        self.above_floor(y) && !self.step_over() && !(self.walkable && self.top() <= y + STEP_UP)
     }
     pub fn hits(&self, p: Vec2, y: f32, r: f32) -> bool {
-        if self.bottom() >= y + 1.77 || !self.blocks_walk(y) {
-            return false;
-        }
+        self.bottom() < y + BODY_HEIGHT && self.blocks_walk(y) && self.overlaps(p, r)
+    }
+    fn overlaps(&self, p: Vec2, r: f32) -> bool {
         let d = (self.center.xz() - p).abs() - self.size.xz() * 0.5;
         d.max(Vec2::ZERO).length_squared() < r * r
     }
@@ -85,8 +92,7 @@ impl Solid {
         if !self.above_floor(0.) || !self.step_over() {
             return None;
         }
-        let d = (self.center.xz() - p).abs() - self.size.xz() * 0.5;
-        (d.max(Vec2::ZERO).length_squared() < r * r).then(|| self.top())
+        self.overlaps(p, r).then(|| self.top())
     }
     pub(crate) fn blocks_player(&self, p: Vec2, feet: f32) -> bool {
         self.hits(p, feet, 0.22)
@@ -125,12 +131,11 @@ impl Solid {
         self.center.to_array().map(f32::to_bits) == other.center.to_array().map(f32::to_bits)
             && self.size.to_array().map(f32::to_bits) == other.size.to_array().map(f32::to_bits)
             && self.step == other.step
+            && self.walkable == other.walkable
             && self.movable == other.movable
             && self.radius.to_bits() == other.radius.to_bits()
     }
 }
-const W: usize = 97;
-const H: usize = 69;
 const DEFAULT_BOUNDS: [f32; 4] = [-23.75, -16.7, 23.75, 16.7];
 
 fn same_pair(a: Pair, b: Pair) -> bool {
@@ -159,16 +164,44 @@ pub(crate) fn reset_mesh_builds() {
 fn note_mesh_build() {
     MESH_BUILDS.with(|c| c.set(c.get() + 1));
 }
-fn index(p: Vec2) -> usize {
-    let x = (p.x * 2.).round() as i32 + 48;
-    let z = (p.y * 2.).round() as i32 + 34;
-    z.clamp(0, 68) as usize * W + x.clamp(0, 96) as usize
+/// Keep the half-metre lattice anchored to world zero. Rounding the bounds
+/// outwards leaves the blocked perimeter required by the island flood.
+#[derive(Clone, Copy)]
+struct Grid {
+    origin: Vec2,
+    w: usize,
+    h: usize,
 }
-pub fn point(i: usize) -> Vec2 {
-    vec2((i % W) as f32 * 0.5 - 24., (i / W) as f32 * 0.5 - 17.)
+
+impl Grid {
+    fn new([x, z, right, back]: [f32; 4]) -> Result<Self> {
+        let origin = (vec2(x, z) * 2.).floor();
+        let span = (vec2(right, back) * 2.).ceil() - origin + Vec2::ONE;
+        ensure!(
+            span.min_element() >= 3. && span.max_element() <= 256. && span.x * span.y <= 16384.,
+            "Room exceeds Detour tile limits"
+        );
+        Ok(Self {
+            origin,
+            w: span.x as usize,
+            h: span.y as usize,
+        })
+    }
+    fn len(self) -> usize {
+        self.w * self.h
+    }
+    fn index(self, p: Vec2) -> usize {
+        let cell = (p * 2.).round() - self.origin;
+        (cell.y as usize).min(self.h - 1) * self.w + (cell.x as usize).min(self.w - 1)
+    }
+    fn point(self, i: usize) -> Vec2 {
+        (vec2((i % self.w) as f32, (i / self.w) as f32) + self.origin) * 0.5
+    }
 }
 
 pub struct Routes {
+    grid: Grid,
+    pub stairs: Vec<StairLink>,
     bounds: [f32; 4],
     pub solids: Vec<Solid>,
     indexed_solids: usize,
@@ -188,19 +221,20 @@ pub struct Routes {
     gates: Vec<shortcuts::Gate>,
 }
 impl Routes {
-    fn build_bins(solids: &[Solid]) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<[f32; 4]>) {
-        let mut player_counts = vec![0u32; W * H];
-        let mut clear_counts = vec![0u32; W * H];
+    fn build_bins(grid: Grid, solids: &[Solid]) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<[f32; 4]>) {
+        let mut player_counts = vec![0u32; grid.len()];
+        let mut clear_counts = vec![0u32; grid.len()];
         let mut ranges = Vec::with_capacity(solids.len());
         for b in solids {
             let reach = b.size.xz() * 0.5 + Vec2::splat(0.62);
-            let min = index(b.center.xz() - reach);
-            let max = index(b.center.xz() + reach);
-            let (x0, z0, x1, z1) = (min % W, min / W, max % W, max / W);
-            let at_floor = b.bottom() < 1.77 && b.blocks_walk(0.);
+            let min = grid.index(b.center.xz() - reach);
+            let max = grid.index(b.center.xz() + reach);
+            let (x0, z0, x1, z1) = (min % grid.w, min / grid.w, max % grid.w, max / grid.w);
+            // Detour paths stay on the ground until an explicit stair link.
+            let at_floor = b.bottom() < BODY_HEIGHT && (b.blocks_walk(0.) || b.walkable);
             ranges.push((x0, z0, x1, z1, at_floor));
             for z in z0..=z1 {
-                let row = z * W;
+                let row = z * grid.w;
                 for x in x0..=x1 {
                     player_counts[row + x] += 1;
                     if at_floor {
@@ -209,14 +243,14 @@ impl Routes {
                 }
             }
         }
-        let mut player_offsets = Vec::with_capacity(W * H + 1);
+        let mut player_offsets = Vec::with_capacity(grid.len() + 1);
         let mut p_sum = 0u32;
         player_offsets.push(0);
         for &c in &player_counts {
             p_sum += c;
             player_offsets.push(p_sum);
         }
-        let mut clear_offsets = Vec::with_capacity(W * H + 1);
+        let mut clear_offsets = Vec::with_capacity(grid.len() + 1);
         let mut c_sum = 0u32;
         clear_offsets.push(0);
         for &c in &clear_counts {
@@ -225,12 +259,12 @@ impl Routes {
         }
         let mut player_solids = vec![0u32; p_sum as usize];
         let mut clear_boxes = vec![[0f32; 4]; c_sum as usize];
-        let mut p_cursor = player_offsets[..W * H].to_vec();
-        let mut c_cursor = clear_offsets[..W * H].to_vec();
+        let mut p_cursor = player_offsets[..grid.len()].to_vec();
+        let mut c_cursor = clear_offsets[..grid.len()].to_vec();
         for (j, (b, &(x0, z0, x1, z1, at_floor))) in solids.iter().zip(&ranges).enumerate() {
             let box2d = [b.center.x, b.center.z, b.size.x * 0.5, b.size.z * 0.5];
             for z in z0..=z1 {
-                let row = z * W;
+                let row = z * grid.w;
                 for x in x0..=x1 {
                     let cell = row + x;
                     let pi = p_cursor[cell] as usize;
@@ -248,6 +282,7 @@ impl Routes {
     }
 
     fn cell_walkable(
+        grid: Grid,
         bounds: [f32; 4],
         danger: &[bool],
         links: &[Link],
@@ -255,11 +290,11 @@ impl Routes {
         clear_boxes: &[[f32; 4]],
         i: usize,
     ) -> u8 {
-        let p = point(i);
+        let p = grid.point(i);
         let start = clear_offsets[i] as usize;
         let end = clear_offsets[i + 1] as usize;
         (Self::inside(bounds, p)
-            && !danger[i]
+            && (danger.is_empty() || !danger[i])
             // Keep snapped starts and Detour edges off both faces.
             // Real steps still use clear() through the opening.
             && !links.iter().any(|link| {
@@ -274,7 +309,7 @@ impl Routes {
             })) as u8
     }
 
-    fn build_islands(mask: &[u8]) -> Vec<usize> {
+    fn build_islands(grid: Grid, mask: &[u8]) -> Vec<usize> {
         let mut island = vec![usize::MAX; mask.len()];
         let mut flood = Vec::new();
         for origin in 0..mask.len() {
@@ -285,7 +320,7 @@ impl Routes {
             flood.push(origin);
             while let Some(k) = flood.pop() {
                 // A row of blocked points surrounds every playable room.
-                for n in [k - 1, k + 1, k - W, k + W] {
+                for n in [k - 1, k + 1, k - grid.w, k + grid.w] {
                     if mask[n] > 0 && island[n] == usize::MAX {
                         island[n] = origin;
                         flood.push(n);
@@ -296,12 +331,12 @@ impl Routes {
         island
     }
 
-    fn fill_danger(heat: &[Vec3], danger: &mut [bool]) {
+    fn fill_danger(grid: Grid, heat: &[Vec3], danger: &mut [bool]) {
         for site in heat {
-            let i = index(site.xz());
-            for z in (i / W).saturating_sub(1)..=(i / W + 1).min(H - 1) {
-                for x in (i % W).saturating_sub(1)..=(i % W + 1).min(W - 1) {
-                    danger[z * W + x] = true;
+            let i = grid.index(site.xz());
+            for z in (i / grid.w).saturating_sub(1)..=(i / grid.w + 1).min(grid.h - 1) {
+                for x in (i % grid.w).saturating_sub(1)..=(i % grid.w + 1).min(grid.w - 1) {
+                    danger[z * grid.w + x] = true;
                 }
             }
         }
@@ -310,14 +345,18 @@ impl Routes {
     pub fn within(solids: Vec<Solid>, heat: &[Vec3], room: Option<[f32; 4]>) -> Result<Self> {
         Self::linked(solids, heat, room, &[])
     }
-    fn build_mesh(mask: &[u8], static_floor: impl FnOnce() -> bool) -> Result<Option<MeshNav>> {
+    fn build_mesh(
+        grid: Grid,
+        mask: &[u8],
+        static_floor: impl FnOnce() -> bool,
+    ) -> Result<Option<MeshNav>> {
         if !mask.contains(&1) {
             ensure!(static_floor(), "Venue inaccessible");
             return Ok(None);
         }
         #[cfg(test)]
         note_mesh_build();
-        MeshNav::new(mask, W, H).map(Some)
+        MeshNav::new(mask, grid.w, grid.h).map(Some)
     }
 
     pub fn linked(
@@ -328,31 +367,39 @@ impl Routes {
     ) -> Result<Self> {
         let links = pairs.iter().flat_map(Pair::links).collect::<Vec<_>>();
         let bounds = room.unwrap_or(DEFAULT_BOUNDS);
-        let (player_offsets, player_solids, clear_offsets, clear_boxes) = Self::build_bins(&solids);
-        let mut danger = vec![false; W * H];
+        let grid = Grid::new(bounds)?;
+        let (player_offsets, player_solids, clear_offsets, clear_boxes) =
+            Self::build_bins(grid, &solids);
+        let mut danger = vec![false; grid.len()];
         let has_danger = !heat.is_empty();
-        Self::fill_danger(heat, &mut danger);
-        let mask: Vec<_> = (0..W * H)
-            .map(|i| Self::cell_walkable(bounds, &danger, &links, &clear_offsets, &clear_boxes, i))
+        Self::fill_danger(grid, heat, &mut danger);
+        let mask: Vec<_> = (0..grid.len())
+            .map(|i| {
+                Self::cell_walkable(
+                    grid,
+                    bounds,
+                    &danger,
+                    &links,
+                    &clear_offsets,
+                    &clear_boxes,
+                    i,
+                )
+            })
             .collect();
-        let nav = Self::build_mesh(&mask, || {
+        let nav = Self::build_mesh(grid, &mask, || {
             has_danger
-                && (0..W * H).any(|i| {
-                    Self::cell_walkable(
-                        bounds,
-                        &[false; W * H],
-                        &links,
-                        &clear_offsets,
-                        &clear_boxes,
-                        i,
-                    ) != 0
+                && (0..grid.len()).any(|i| {
+                    Self::cell_walkable(grid, bounds, &[], &links, &clear_offsets, &clear_boxes, i)
+                        != 0
                 })
         })?;
         // Detour neighbours share an edge. Track each connected component
         // so projection never retries the same disconnected patch.
-        let island = Self::build_islands(&mask);
+        let island = Self::build_islands(grid, &mask);
         let indexed_solids = solids.len();
         let mut result = Self {
+            grid,
+            stairs: vec![],
             bounds,
             solids,
             indexed_solids,
@@ -405,14 +452,15 @@ impl Routes {
     }
 
     pub(crate) fn matches_danger(&self, heat: &[Vec3]) -> bool {
+        let grid = self.grid;
         if self.has_danger == heat.is_empty() {
             return false;
         }
         if !self.has_danger {
             return true;
         }
-        let mut expected = [false; W * H];
-        Self::fill_danger(heat, &mut expected);
+        let mut expected = vec![false; grid.len()];
+        Self::fill_danger(grid, heat, &mut expected);
         self.danger.as_slice() == expected.as_slice()
     }
 
@@ -440,6 +488,7 @@ impl Routes {
                 .all(|(&a, &b)| a.same_bits(b)),
             "solids mismatch"
         );
+        assert_eq!(self.stairs, other.stairs);
         assert_eq!(self.has_danger, other.has_danger);
         assert_eq!(self.danger, other.danger);
         assert_eq!(self.mask, other.mask);
@@ -458,16 +507,18 @@ impl Routes {
     /// Update moved solids in place, rebuilding the Detour mesh, islands and
     /// portal gates only when a cell in the half-metre occupancy mask flips.
     pub(crate) fn update_solids(&mut self, solids: Vec<Solid>, moved: &[usize]) -> Result<()> {
-        let (player_offsets, player_solids, clear_offsets, clear_boxes) = Self::build_bins(&solids);
-        let mut dirty = vec![false; W * H];
+        let grid = self.grid;
+        let (player_offsets, player_solids, clear_offsets, clear_boxes) =
+            Self::build_bins(grid, &solids);
+        let mut dirty = vec![false; grid.len()];
         for &idx in moved {
             for b in [self.solids[idx], solids[idx]] {
                 let reach = b.size.xz() * 0.5 + Vec2::splat(0.62);
-                let min = index(b.center.xz() - reach);
-                let max = index(b.center.xz() + reach);
-                for z in min / W..=max / W {
-                    let row = z * W;
-                    for x in min % W..=max % W {
+                let min = grid.index(b.center.xz() - reach);
+                let max = grid.index(b.center.xz() + reach);
+                for z in min / grid.w..=max / grid.w {
+                    let row = z * grid.w;
+                    for x in min % grid.w..=max % grid.w {
                         dirty[row + x] = true;
                     }
                 }
@@ -479,6 +530,7 @@ impl Routes {
                 continue;
             }
             let next = Self::cell_walkable(
+                grid,
                 self.bounds,
                 &self.danger,
                 &self.links,
@@ -495,12 +547,13 @@ impl Routes {
             for &(i, bit) in &changed {
                 next_mask[i] = bit;
             }
-            let nav = Self::build_mesh(&next_mask, || {
+            let nav = Self::build_mesh(grid, &next_mask, || {
                 self.has_danger
-                    && (0..W * H).any(|i| {
+                    && (0..grid.len()).any(|i| {
                         Self::cell_walkable(
+                            grid,
                             self.bounds,
-                            &[false; W * H],
+                            &[],
                             &self.links,
                             &clear_offsets,
                             &clear_boxes,
@@ -508,7 +561,7 @@ impl Routes {
                         ) != 0
                     })
             })?;
-            let island = Self::build_islands(&next_mask);
+            let island = Self::build_islands(grid, &next_mask);
             self.mask = next_mask;
             self.nav = nav;
             self.island = island;
@@ -535,39 +588,69 @@ impl Routes {
         if !Self::inside(self.bounds, p) {
             return false;
         }
-        if self.solids.len() != self.indexed_solids {
-            return !self.solids.iter().any(|s| s.hits(p, feet, radius));
-        }
-        let id = index(p);
-        let start = self.player_offsets[id] as usize;
-        let end = self.player_offsets[id + 1] as usize;
-        !self.player_solids[start..end]
-            .iter()
-            .any(|&i| self.solids[i as usize].hits(p, feet, radius))
+        !self.nearby(p, radius).any(|s| {
+            if s.hits(p, feet, radius) {
+                return true;
+            }
+            // A normally climbable tread is a barrier when the walker
+            // would have to intersect the ceiling to plant a foot on it.
+            s.walkable
+                && s.top() > feet + 1e-4
+                && s.top() <= feet + STEP_UP
+                && s.overlaps(p, radius.min(FOOT_RADIUS))
+                && self
+                    .ceiling_above(p, feet, radius)
+                    .is_some_and(|y| y < s.top() + BODY_HEIGHT)
+        })
     }
-    /// Highest walk-over floor detail (above flat floor covers, up to STEP_OVER)
-    /// supporting a footprint of radius `r` at `p`, or 0.0 on the bare floor.
+
+    fn nearby(&self, p: Vec2, radius: f32) -> impl Iterator<Item = &Solid> {
+        let id = self.grid.index(p);
+        let indexed = self.solids.len() == self.indexed_solids && radius <= 0.62;
+        let ids = if indexed {
+            &self.player_solids
+                [self.player_offsets[id] as usize..self.player_offsets[id + 1] as usize]
+        } else {
+            &[][..]
+        };
+        let fallback = if indexed { &[][..] } else { &self.solids[..] };
+        ids.iter()
+            .map(|&i| &self.solids[i as usize])
+            .chain(fallback)
+    }
+
     pub fn step_floor(&self, p: Vec2, r: f32) -> f32 {
-        if self.solids.is_empty() || !Self::inside(self.bounds, p) {
+        self.support_floor(p, 0., r)
+    }
+
+    /// Highest reachable tread or landing. Sills retain their original cap.
+    pub fn support_floor(&self, p: Vec2, feet: f32, r: f32) -> f32 {
+        if !Self::inside(self.bounds, p) {
             return 0.;
         }
-        if self.solids.len() != self.indexed_solids {
-            return self
-                .solids
-                .iter()
-                .filter_map(|s| s.step_top(p, r))
-                .fold(0_f32, f32::max);
-        }
-        let id = index(p);
-        let start = self.player_offsets[id] as usize;
-        let end = self.player_offsets[id + 1] as usize;
-        let mut h = 0_f32;
-        for &i in &self.player_solids[start..end] {
-            if let Some(top) = self.solids[i as usize].step_top(p, r) {
-                h = h.max(top);
+        let mut floor = 0_f32;
+        for s in self.nearby(p, r) {
+            if s.walkable {
+                let top = s.top();
+                if top > floor
+                    && top <= feet + STEP_UP
+                    && s.overlaps(p, r)
+                    && self.body_clear(p, top, r)
+                {
+                    floor = top;
+                }
+            } else if let Some(top) = s.step_top(p, r) {
+                floor = floor.max(top);
             }
         }
-        h
+        floor
+    }
+
+    pub fn ceiling_above(&self, p: Vec2, feet: f32, r: f32) -> Option<f32> {
+        self.nearby(p, r)
+            .filter(|s| s.bottom() > feet + 0.5 && s.overlaps(p, r))
+            .map(Solid::bottom)
+            .min_by(f32::total_cmp)
     }
     /// Follow the same axis steps as Game::walk, including bends too narrow
     /// for the guest grid. Only compare with the old room if the proposed
@@ -619,7 +702,7 @@ impl Routes {
         if !Self::inside(self.bounds, p) {
             return false;
         }
-        let id = index(p);
+        let id = self.grid.index(p);
         if check_danger && self.danger[id] {
             return false;
         }
@@ -651,23 +734,23 @@ impl Routes {
         self.direct(from, to) && self.clear_segment(from, to)
     }
     pub fn nearest(&self, p: Vec2) -> Vec2 {
-        self.nearest_id(p).map_or(p, point)
+        self.nearest_id(p).map_or(p, |i| self.grid.point(i))
     }
     fn nearest_id(&self, p: Vec2) -> Option<usize> {
         self.nav.as_ref()?;
-        let start = index(p);
+        let start = self.grid.index(p);
         if self.mask[start] == 1 {
             return Some(start);
         }
         (0..self.mask.len())
             .filter(|&i| self.mask[i] == 1)
             .min_by(|&a, &b| {
-                p.distance_squared(point(a))
-                    .total_cmp(&p.distance_squared(point(b)))
+                p.distance_squared(self.grid.point(a))
+                    .total_cmp(&p.distance_squared(self.grid.point(b)))
             })
     }
     pub(crate) fn straight(&self, a: Vec2, b: Vec2) -> bool {
-        !self.crosses_portal(a, b) && self.floor_clear(a, b)
+        !self.crosses_portal(a, b) && self.ground_segment(a, b)
     }
     fn crosses_portal(&self, a: Vec2, b: Vec2) -> bool {
         self.links.iter().any(|link| {
@@ -675,7 +758,7 @@ impl Routes {
                 .is_some()
         })
     }
-    fn floor_clear(&self, a: Vec2, b: Vec2) -> bool {
+    fn ground_segment(&self, a: Vec2, b: Vec2) -> bool {
         let n = (a.distance(b) * 14.).ceil().max(1.) as usize;
         (1..=n).all(|i| self.clear(a.lerp(b, i as f32 / n as f32)))
     }
@@ -715,7 +798,9 @@ impl Routes {
                 let mut route = vec![end];
                 route.extend(last.iter().rev().copied());
                 if i != j {
-                    let Some(mut link) = self.between(point(*i), point(*j), *i, *j) else {
+                    let Some(mut link) =
+                        self.between(self.grid.point(*i), self.grid.point(*j), *i, *j)
+                    else {
                         continue;
                     };
                     route.append(&mut link);
@@ -747,14 +832,14 @@ impl Routes {
         let mut result: Vec<(usize, Vec<Vec2>)> = Vec::new();
         while let Some(k) = queue.pop_front() {
             let q = at(k);
-            let id = index(q);
+            let id = self.grid.index(q);
             if self.mask[id] == 1
                 && !result
                     .iter()
                     .any(|(j, _)| self.island[*j] == self.island[id])
-                && self.straight(q, point(id))
+                && self.straight(q, self.grid.point(id))
             {
-                let mut corners = vec![point(id)];
+                let mut corners = vec![self.grid.point(id)];
                 let mut prev = k;
                 while prev != START {
                     let next = via[prev];
@@ -796,9 +881,9 @@ impl Routes {
             .as_ref()?
             .path(a, b)?
             .into_iter()
-            .map(point)
+            .map(|i| self.grid.point(i))
             .collect::<Vec<_>>();
-        let mut current = point(a);
+        let mut current = self.grid.point(a);
         if !pts.iter().all(|&p| {
             let ok = self.straight(current, p);
             current = p;
@@ -807,14 +892,14 @@ impl Routes {
             pts = self.grid_route(a, b)?;
         }
         if !self.straight(from, pts.first().copied().unwrap_or(end))
-            && from.distance_squared(point(a)) > 0.0001
+            && from.distance_squared(self.grid.point(a)) > 0.0001
         {
-            if self.crosses_portal(from, point(a))
-                || (self.clear(from) && !self.floor_clear(from, point(a)))
+            if self.crosses_portal(from, self.grid.point(a))
+                || (self.clear(from) && !self.ground_segment(from, self.grid.point(a)))
             {
                 return None;
             }
-            pts.insert(0, point(a));
+            pts.insert(0, self.grid.point(a));
         }
         let last = pts.last().copied().unwrap_or(from);
         if last.distance_squared(end) > 1e-6 {
@@ -843,10 +928,10 @@ impl Routes {
         if !self.straight(from, path.first().copied().unwrap_or(to)) {
             // The snapped cell may be on the opposite face. Reject this
             // sidestep so the caller can request a portal-aware route.
-            if self.crosses_portal(from, point(a)) {
+            if self.crosses_portal(from, self.grid.point(a)) {
                 return None;
             }
-            path.insert(0, point(a));
+            path.insert(0, self.grid.point(a));
         }
         if self.straight(path.last().copied().unwrap_or(from), to) {
             path.push(to);
@@ -869,7 +954,17 @@ impl Routes {
                     >= (r * r).min(p.distance_squared(center))
             }) && self.straight(p, q)
         };
-        let mut prev = [u16::MAX; W * H];
+        self.corridor_on(a, b, &self.mask, free)
+    }
+    fn corridor_on(
+        &self,
+        a: usize,
+        b: usize,
+        mask: &[u8],
+        free: impl Fn(Vec2, Vec2) -> bool,
+    ) -> Option<Vec<Vec2>> {
+        let w = self.grid.w;
+        let mut prev = vec![u16::MAX; self.grid.len()];
         let mut queue = Vec::with_capacity(256);
         queue.push(a as u16);
         let mut offset = 0;
@@ -877,24 +972,24 @@ impl Routes {
         while offset < queue.len() && prev[b] == u16::MAX {
             let u = queue[offset] as usize;
             offset += 1;
-            let pu = point(u);
+            let pu = self.grid.point(u);
             for v in [
                 u + 1,
                 u - 1,
-                u + W,
-                u - W,
-                u + W + 1,
-                u + W - 1,
-                u - W + 1,
-                u - W - 1,
+                u + w,
+                u - w,
+                u + w + 1,
+                u + w - 1,
+                u - w + 1,
+                u - w - 1,
             ] {
-                if u % W != v % W
-                    && u / W != v / W
-                    && (self.mask[u / W * W + v % W] == 0 || self.mask[v / W * W + u % W] == 0)
+                if u % w != v % w
+                    && u / w != v / w
+                    && (mask[u / w * w + v % w] == 0 || mask[v / w * w + u % w] == 0)
                 {
                     continue;
                 }
-                if self.mask[v] == 0 || prev[v] != u16::MAX || !free(pu, point(v)) {
+                if mask[v] == 0 || prev[v] != u16::MAX || !free(pu, self.grid.point(v)) {
                     continue;
                 }
                 prev[v] = u as u16;
@@ -907,7 +1002,7 @@ impl Routes {
         let mut out = vec![];
         let mut cursor = b;
         while cursor != a {
-            out.push(point(cursor));
+            out.push(self.grid.point(cursor));
             cursor = prev[cursor] as usize;
         }
         // Smooth a fallback corridor with the same capsule sweep that validates
@@ -915,7 +1010,7 @@ impl Routes {
         // makes an otherwise straight diagonal look like a staircase.
         out.reverse();
         let mut result = Vec::new();
-        let mut anchor = point(a);
+        let mut anchor = self.grid.point(a);
         let mut first = 0;
         while first < out.len() {
             let mut last = first;
@@ -1077,5 +1172,60 @@ mod tests {
         map.solids.push(Solid::base(0., 2., 1., 3., 1.));
         assert!(map.body_clear(Vec2::ZERO, 0., 0.08));
         assert!(!map.body_clear(vec2(0., 2.), 0., 0.08));
+    }
+}
+
+#[cfg(test)]
+mod stories {
+    use super::*;
+
+    #[test]
+    fn support_distinguishes_sills_decks_and_blocked_treads() {
+        let slab = Solid::new(vec3(0., 3.7, 0.), vec3(6., 0.2, 6.)).as_deck();
+        let p = Vec2::ZERO;
+        let low = Solid::base(0., 0., 1., 0.23, 1.);
+        assert!(low.as_step().hits(p, 0., 0.22));
+        assert!(!low.as_deck().hits(p, 0., 0.22));
+        assert!(!slab.hits(p, 0., 0.22));
+        assert!(slab.hits(p, 3., 0.22));
+        let nav = Routes::within(vec![slab, low.as_deck()], &[], None).unwrap();
+        assert_eq!(nav.ceiling_above(p, 0., 0.16), Some(slab.bottom()));
+        assert_eq!(nav.ceiling_above(p, 3.8, 0.16), None);
+        assert_eq!(nav.support_floor(p, 0., 0.16), low.top());
+        assert_eq!(nav.support_floor(p, 3.8, 0.16), slab.top());
+        assert!(!nav.line(Vec3::Y, Vec3::Y * 5.));
+        let lintel = Solid::new(vec3(0., 1.95, 0.), vec3(1., 0.2, 1.));
+        let blocked = Routes::within(vec![low.as_deck(), lintel], &[], None).unwrap();
+        assert_eq!(blocked.support_floor(p, 0., 0.16), 0.);
+        assert!(!blocked.player(p, 0.));
+        assert!(blocked.guest_step(p, 0.).is_none());
+    }
+
+    #[test]
+    fn long_room_has_distinct_far_corners_and_room_to_route_around_a_wall() {
+        let bounds = Some([-26., -24., 26., 24.]);
+        let wall = Solid::base(0., -2., 0.5, 3., 43.);
+        let nav = Routes::within(vec![wall], &[], bounds).unwrap();
+        let a = vec2(-25.5, -23.5);
+        let b = vec2(25.5, -23.5);
+        assert_eq!(nav.nearest(a), a);
+        assert_eq!(nav.nearest(b), b);
+        let path = nav.approach(a, b).unwrap();
+        assert!(path.iter().any(|p| p.y >= 19.5));
+        assert_eq!(path[0], b);
+        assert!(Routes::within(vec![], &[], Some([-70., -70., 70., 70.])).is_err());
+    }
+
+    #[test]
+    fn upstairs_detour_stays_on_support_and_cannot_cross_an_open_well() {
+        let mut h = crate::hotel::Hotel::default();
+        h.deck(0., 3.85, -3., 6., 0.2, 3.);
+        h.deck(0., 3.85, 3., 6., 0.2, 3.);
+        let a = vec3(0., 3.85, -3.);
+        let b = vec3(0., 3.85, 3.);
+        let nav = Routes::within(h.solids, &[], None).unwrap();
+        assert!(nav.path_3d(a, b).is_none());
+        assert!(nav.path_3d(a, Vec3::ZERO).is_none());
+        assert!(nav.straight(a.xz(), b.xz()));
     }
 }

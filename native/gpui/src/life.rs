@@ -498,10 +498,18 @@ impl Game {
             facts.impact(Impact::Impossible);
         } else {
             let now = self.time();
-            let ground = self
-                .nav
-                .step_floor(self.people[i].pos, crate::navigation::FOOT_RADIUS);
-            let limit = self.headroom(self.people[i].pos).max(0.);
+            let ground = self.nav.support_floor(
+                self.people[i].pos,
+                self.people[i].floor,
+                crate::navigation::FOOT_RADIUS,
+            );
+            let limit = self
+                .headroom_at(
+                    self.people[i].pos,
+                    self.people[i].floor,
+                    crate::navigation::BODY_HEIGHT,
+                )
+                .max(0.);
             let p = &mut self.people[i];
             p.release_clock(now).expect("thawing frozen guest");
             p.notice.shock = None;

@@ -84,7 +84,7 @@ impl Hotel {
             SceneStyle::Pavilion => h.pavilion_dream(stage.memory.unwrap()),
         }
         if let Some(world) = stage.memory {
-            h.keepsake(world.mark());
+            h.keepsake(world.mark_3d());
         }
         for fixture in &room.props {
             let (key, seed) = fitting(room, stage, fixture);

@@ -601,3 +601,52 @@ fn a_dreamer_can_give_away_the_vault_without_cracking_it() {
     assert!(g.safe_discovered && g.has_sealed_safe());
     collect(&mut g);
 }
+
+#[test]
+fn upstairs_safe_and_lead_require_their_own_storey_even_with_an_open_panel() {
+    let mut world = World::build(
+        RECIPES.iter().find(|r| r.mark.is_none()).unwrap().clone(),
+        613998,
+        VaultState::Hidden,
+    );
+    let p = world.mark();
+    let plan = world.layout.as_mut().unwrap();
+    plan.vault_floor = 3.85;
+    plan.leads[0].floor = 3.85;
+    let lead = plan.leads[0].at;
+    plan.wall_panel_pos = Some(p + Vec2::Y * 2.);
+    plan.vault_approach = p + Vec2::Y * 3.;
+    let world = Box::leak(Box::new(world));
+    let mut g = game(0, 0);
+    g.set = world.stage();
+    g.set.present.fill(false);
+    let mut h = crate::hotel::Hotel::default();
+    h.deck(p.x, 3.85, p.y + 1., 6., 0.25, 5.);
+    h.deck(lead.x, 3.85, lead.y, 4., 0.25, 4.);
+    h.staircase(xz(p + Vec2::Y * 9.5, 0.), xz(p + Vec2::Y * 3.5, 3.85), 1.6);
+    g.world.stands.clear();
+    g.nav = g.world.routes(&h).unwrap();
+    g.camera.yaw = 0.;
+    g.camera.p = lead + Vec2::Y;
+    assert!(g.fixture().is_none());
+    g.camera.p = p;
+    assert!(g.vault_passage_open(world));
+    assert_eq!(g.safe_position_3d(), None);
+    assert!(!g.maybe_breach_safe(&[p], true, &mut Default::default()));
+    g.camera.p = p + Vec2::Y;
+    g.spot_vault();
+    assert!(!g.safe_discovered && !g.safe_opened && g.fixture().is_none());
+    g.camera.p = p + Vec2::Y * 10.5;
+    assert!(g.walk(-Vec2::Y * 9.5) > 9.49);
+    assert!((g.feet - 3.85).abs() < 0.001);
+    g.camera.eye = g.feet + 1.63;
+    let front = g.camera.p;
+    g.camera.p = lead + Vec2::Y;
+    assert_eq!(g.fixture().unwrap().0, "draft");
+    g.camera.p = front;
+    assert_eq!(g.fixture().unwrap().0, "memory");
+    assert_eq!(g.vault_approach_3d(), Some(xz(p + Vec2::Y * 3., 3.85)));
+    assert!(g.safe_position_3d().unwrap().distance(xz(p, 5.10)) < 1e-4);
+    assert!(g.maybe_breach_safe(&[p], false, &mut Default::default()));
+    assert!(g.safe_discovered && g.safe_opened);
+}

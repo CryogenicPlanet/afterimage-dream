@@ -1,7 +1,8 @@
 //! A nave and two independently partitioned wings. Wing coordinates run from
 //! the nave outwards so either side can receive any of the three endings.
+use crate::navigation::StairLink;
 use crate::{geometry::hash, memory::Hall};
-use glam::{Vec2, vec2};
+use glam::{Vec2, Vec3, vec2};
 
 pub const BOUNDS: [f32; 4] = [-12.3, -13., 12.3, 13.];
 pub const ENTRY: [f32; 3] = [0., 11.85, 0.];
@@ -19,6 +20,7 @@ pub enum VaultConcealment {
 pub struct LeadSpot {
     pub id: &'static str,
     pub at: Vec2,
+    pub floor: f32,
     pub label: &'static str,
     pub note: String,
 }
@@ -55,9 +57,15 @@ enum Passage {
 use Passage::{Arch, Closed, Panel};
 
 pub struct DreamLayout {
+    /// Top centre and size of each walkable slab.
+    pub decks: Vec<(Vec3, Vec3)>,
+    pub stairs: Vec<StairLink>,
+    pub vault_floor: f32,
     pub walls: Vec<Partition>,
     pub doors: Vec<Door>,
     pub stops: Vec<[f32; 2]>,
+    /// Four resident stops followed by the two ends of the guard patrol.
+    pub stop_floors: [f32; 6],
     pub vault_pos: Vec2,
     pub vault_approach: Vec2,
     pub concealment: VaultConcealment,
@@ -99,9 +107,13 @@ impl DreamLayout {
             }
         };
         let mut plan = Self {
+            decks: vec![],
+            stairs: vec![],
+            vault_floor: 0.,
             walls: vec![],
             doors: vec![],
             // Four guests, then the two ends of the watchers' beat.
+            stop_floors: [0.; 6],
             stops: vec![[0.55, 0.3], [-2.1, 5.4], [2.25, 4.95], [-1.45, 9.3]],
             vault_pos: Vec2::ZERO,
             vault_approach: Vec2::ZERO,
@@ -109,6 +121,7 @@ impl DreamLayout {
             wall_panel_pos: None,
             leads: vec![
                 LeadSpot {
+                    floor: 0.,
                     id: "draft",
                     at: vec2(-3.75, foyer + 1.23),
                     label: "Read the torn plan",
@@ -117,6 +130,7 @@ impl DreamLayout {
                     ),
                 },
                 LeadSpot {
+                    floor: 0.,
                     id: "tag",
                     at: vec2(3.75, foyer + 1.23),
                     label: "Turn over the brass tag",
@@ -200,6 +214,7 @@ impl DreamLayout {
                 continue;
             }
             plan.leads.push(LeadSpot {
+                floor: 0.,
                 id: "ledger",
                 at: vec2(s * (middle - dogleg * 1.65), bend + 1.2),
                 label: "Inspect the caretaker’s ledger",

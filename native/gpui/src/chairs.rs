@@ -701,7 +701,7 @@ impl Game {
             let Ok(nav) = Routes::linked(solids, &self.world.fire.hot, h.bounds, &h.portals) else {
                 return;
             };
-            self.nav = nav;
+            self.nav = nav.with_stairs(&h.stairs);
         }
         for (c, pose) in next {
             c.set(h, pose);

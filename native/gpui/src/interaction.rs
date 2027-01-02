@@ -7,14 +7,14 @@ use crate::{
     game::{Follow, Game, spread},
     hotel::Hotel,
     mind::{RevealStage, Trigger},
-    navigation::{Routes, Solid},
+    navigation::{BODY_HEIGHT, Routes, STEP_DOWN, Solid},
     persona::Aim,
     stage::Camera,
     vigilance::Impact,
 };
 use anyhow::{Result, bail, ensure};
 use dream_layers::{Departure, Depth, Perception};
-use glam::{Vec2, Vec3Swizzles, vec2, vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
 
 /// A glance precedes a walk. A fire or an active performance may delay
 /// the walk, and a new direction from the player cancels it.
@@ -22,7 +22,7 @@ pub(crate) struct CheckSecret {
     after: f32,
     until: f32,
     direction: u32,
-    goal: Option<Vec2>,
+    goal: Option<Vec3>,
 }
 
 impl Game {
@@ -96,7 +96,7 @@ impl Game {
         {
             check.goal = None;
         } else if let Some(goal) = check.goal {
-            if a.pos.distance_squared(goal) < 1.21 {
+            if xz(a.pos, a.floor).distance_squared(goal) < 1.21 {
                 if let Some(at) = self.secret_spot() {
                     self.people[i].notice.glance = Some(at);
                     self.people[i].notice.glance_until = now + 1.;
@@ -115,7 +115,7 @@ impl Game {
                         format!(
                             "{}  /  I caught them checking the {}.",
                             NAMES[i],
-                            self.area_label(goal)
+                            self.area_label(goal.xz())
                         ),
                     );
                     self.resolve_pressure(i, before);
@@ -126,9 +126,11 @@ impl Game {
             }
         } else if now >= check.after && !self.at_chat(i) && a.errand.is_none() {
             check.after = now + 1.;
-            if let Some(at) = self.secret_spot()
-                && let Some(goal) = self.landing(i, at, 2.2)
-                && self.go(i, goal, "Glancing over a shoulder", 18.)
+            if let Some(at) = self
+                .vault_approach_3d()
+                .or_else(|| self.secret_spot().map(|p| xz(p, 0.)))
+                && let Some(goal) = self.landing_3d_where(i, at, 2.2, |_| true)
+                && self.go_3d(i, goal, "Glancing over a shoulder", 18.)
             {
                 self.people[i].directed = now + 12.;
                 check.goal = Some(goal);
@@ -565,12 +567,16 @@ impl Game {
     }
     pub(crate) fn install_routes(&mut self, nav: Routes) {
         let foot = crate::navigation::FOOT_RADIUS;
-        let old_player_ground = self.nav.step_floor(self.camera.p, foot);
-        let old_guest_grounds: [f32; crate::wardrobe::CAST] =
-            std::array::from_fn(|i| self.nav.step_floor(self.people[i].pos, foot));
+        let old_player_ground = self.nav.support_floor(self.camera.p, self.feet, foot);
+        let old_guest_grounds: [f32; crate::wardrobe::CAST] = std::array::from_fn(|i| {
+            self.nav
+                .support_floor(self.people[i].pos, self.people[i].floor, foot)
+        });
         self.nav = nav;
-        let new_player_ground = self.nav.step_floor(self.camera.p, foot);
-        if (self.feet <= old_player_ground + 1e-4 && self.lift == 0.)
+        let new_player_ground = self.nav.support_floor(self.camera.p, self.feet, foot);
+        if (self.feet <= old_player_ground + 1e-4
+            && self.lift == 0.
+            && self.feet - new_player_ground <= STEP_DOWN)
             || self.feet < new_player_ground
         {
             let next = new_player_ground.min(self.headroom(self.camera.p).max(0.));
@@ -585,10 +591,14 @@ impl Game {
                 continue;
             }
             let pos = self.people[i].pos;
-            let new_ground = self.nav.step_floor(pos, foot);
-            let limit = self.headroom(pos).max(0.);
+            let new_ground = self.nav.support_floor(pos, self.people[i].floor, foot);
+            let limit = self.headroom_at(pos, new_ground, BODY_HEIGHT).max(0.);
             let a = &mut self.people[i];
-            if (a.floor <= old_guest_grounds[i] + 1e-4 && a.fall == 0.) || a.floor < new_ground {
+            if (a.floor <= old_guest_grounds[i] + 1e-4
+                && a.fall == 0.
+                && a.floor - new_ground <= STEP_DOWN)
+                || a.floor < new_ground
+            {
                 a.floor = new_ground.min(limit);
                 if a.fall < 0. {
                     a.fall = 0.;
@@ -596,7 +606,13 @@ impl Game {
             }
             if let Some(goal) = a.route.first().copied() {
                 let start = self.party.route_origin(i).unwrap_or(pos);
-                a.route = self.nav.route(start, goal).unwrap_or_default();
+                a.route = self
+                    .nav
+                    .path_3d(
+                        self.nav.route_position(start, a.floor),
+                        xz(goal, a.intent.goal_floor),
+                    )
+                    .unwrap_or_default();
             }
         }
         self.next_heat_route = self.time() + 0.72;
@@ -609,12 +625,13 @@ impl Game {
                 .filter(|s| s.upright)
                 .map(|s| Stand::solid(s.prop.at())),
         );
-        nav.matches_inputs(
-            solids,
-            &self.world.fire.hot,
-            self.hotel.bounds,
-            &self.hotel.portals,
-        )
+        nav.stairs == self.hotel.stairs
+            && nav.matches_inputs(
+                solids,
+                &self.world.fire.hot,
+                self.hotel.bounds,
+                &self.hotel.portals,
+            )
     }
     fn install_or_replan(&mut self, nav: Option<Routes>) {
         match nav {
@@ -736,22 +753,21 @@ impl Game {
                 .filter(|&p| is_upright(p))
                 .map(|p| Stand::solid(p.at()))
         };
-        let built = if self.nav.matches_static(
-            h.solids.iter().copied().chain(upright_stands()),
-            h.bounds,
-            &h.portals,
-        ) {
+        let built = if self.nav.stairs == h.stairs
+            && self.nav.matches_static(
+                h.solids.iter().copied().chain(upright_stands()),
+                h.bounds,
+                &h.portals,
+            ) {
             None
         } else {
             let mut solids = Vec::with_capacity(h.solids.len() + h.stands.len());
             solids.extend_from_slice(&h.solids);
             solids.extend(upright_stands());
-            Some(Routes::linked(
-                solids,
-                &self.world.fire.hot,
-                h.bounds,
-                &h.portals,
-            )?)
+            Some(
+                Routes::linked(solids, &self.world.fire.hot, h.bounds, &h.portals)?
+                    .with_stairs(&h.stairs),
+            )
         };
         let nav = built.as_ref().unwrap_or(&self.nav);
         crate::portal::approaches(&w.environment.portals, nav)?;
@@ -773,9 +789,10 @@ impl Game {
                 && (feet == 0. || built.is_none() || !nav.solids.iter().any(new_contact))
         };
         let foot = crate::navigation::FOOT_RADIUS;
-        let player_feet = self.feet.max(nav.step_floor(self.camera.p, foot));
+        let support = nav.support_floor(self.camera.p, self.feet, foot);
+        let player_feet = self.feet.max(support);
         ensure!(
-            nav.player(self.camera.p, 0.)
+            nav.player(self.camera.p, support)
                 && player_feet <= self.headroom(self.camera.p)
                 && (player_feet <= self.feet || nav.player(self.camera.p, player_feet))
                 && fits(self.camera.p, player_feet, 0.22),
@@ -784,9 +801,11 @@ impl Game {
         // The body stays in this room even while the view roams outside.
         ensure!(
             built.is_none()
-                || !self
-                    .nav
-                    .seals_player_in(self.camera.p, |q| nav.player(q, 0.)),
+                || !Routes::loses_exit(
+                    self.camera.p,
+                    |q| self.nav.player(q, self.feet),
+                    |q| nav.player(q, self.feet)
+                ),
             "Leave a way out around your body before changing this space."
         );
         let now = self.time();
@@ -807,13 +826,15 @@ impl Game {
             ) {
                 continue;
             }
-            let guest_floor = a.floor.max(nav.step_floor(a.pos, foot));
+            let guest_floor = a.floor.max(nav.support_floor(a.pos, a.floor, foot));
             ensure!(
                 fits(a.pos, guest_floor, 0.33)
                     && (guest_floor <= a.floor
-                        || (guest_floor <= self.headroom(a.pos)
+                        || (guest_floor <= self.headroom_at(a.pos, guest_floor, BODY_HEIGHT)
                             && nav.body_clear(a.pos, guest_floor, 0.33)))
-                    && (nav.clear_static(a.pos)
+                    && ((guest_floor > Solid::STEP_OVER
+                        && nav.body_clear(a.pos, guest_floor, 0.33))
+                        || nav.clear_static(a.pos)
                         || (!self.nav.clear_static(a.pos) && nav.player(a.pos, 0.))),
                 "Someone is standing there. Choose a clear spot."
             );
@@ -1950,17 +1971,13 @@ impl Game {
             ]
             .iter()
             .any(|v| full.contains(v))
-            && let Some(pos) = self.safe_position()
+            && let Some(pos) = self.safe_position_3d()
         {
-            let y = if self.set.memory.is_some() {
-                1.25
-            } else {
-                0.25
-            };
+            let y = pos.y;
             return Some(Ok((
                 format!(
                     "blast({{x:{:.2},y:{y:.2},z:{:.2}}},1.35,0.20)",
-                    pos.x, pos.y
+                    pos.x, pos.z
                 ),
                 2,
             )));

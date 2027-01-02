@@ -49,6 +49,7 @@ pub(crate) struct Unrest {
     recruit: f32,
     force: Option<Contact>,
     approach: Vec2,
+    sighting_floor: f32,
     mix: f32,
     next_attack: f32,
     /// When the first guest in shock can join a pursuit that lacks people.
@@ -494,6 +495,7 @@ impl Game {
             self.unrest.searching = true;
             self.hold("The crowd has turned.");
             self.sighting = self.camera.p;
+            self.unrest.sighting_floor = self.nav.route_position(self.camera.p, self.feet).y;
             self.last_seen = self.time();
             self.unrest.approach = -heading(self.camera.yaw);
             self.say("They’ve seen you. Break their line of sight!", 3.);
@@ -577,6 +579,7 @@ impl Game {
             self.people[i].hunter.is_some() && !self.people[i].frozen() && self.sight_of_player(i)
         }) {
             self.sighting = self.camera.p;
+            self.unrest.sighting_floor = self.nav.route_position(self.camera.p, self.feet).y;
             self.last_seen = now;
             if self.velocity.length_squared() > 0.49 {
                 self.unrest.approach = self.velocity.normalize();
@@ -602,7 +605,8 @@ impl Game {
         self.hits = 0;
     }
 
-    fn pursuit_path(&self, at: Vec2, slot: usize) -> Vec<Vec2> {
+    fn pursuit_path(&self, i: usize, slot: usize) -> Vec<Vec2> {
+        let at = self.people[i].pos;
         let dir = self.unrest.approach;
         let sign = if slot % 2 == 1 { 1. } else { -1. };
         let searching = self.time() - self.last_seen > 0.3;
@@ -625,9 +629,10 @@ impl Game {
             };
             self.sighting + dir.perp() * sign * wide + dir * lead
         };
-        self.nav
-            .route(at, aim)
-            .or_else(|| self.nav.approach(at, self.sighting))
+        let from = self.nav.route_position(at, self.people[i].floor);
+        let path = |p| self.nav.path_3d(from, xz(p, self.unrest.sighting_floor));
+        path(aim)
+            .or_else(|| path(self.sighting))
             .unwrap_or_default()
     }
     // Give both guards elbow room. Walk the short correction through the
@@ -652,7 +657,9 @@ impl Game {
         }
         let range = away.length().clamp(GUARD_SPACE, 0.88);
         let q = self.camera.p + (away + tangent * shift).normalize_or(outward) * range;
-        (at.distance_squared(q) > 0.024_f32.powi(2) && self.nav.straight(at, q)).then_some(q)
+        (at.distance_squared(q) > 0.024_f32.powi(2)
+            && self.nav.walk_level(at, q, self.people[i].floor))
+        .then_some(q)
     }
 
     // A running burst splits the front rank to either side of the muzzle.
@@ -825,14 +832,18 @@ impl Game {
                         .first()
                         .is_some_and(|p| p.distance(self.sighting) < 1.4)
                 {
-                    self.people[i].route = self.nav.approach(at, q).unwrap_or_default();
+                    let from = self.nav.route_position(at, self.people[i].floor);
+                    self.people[i].route =
+                        self.nav.path_3d(from, xz(q, from.y)).unwrap_or_default();
+                    self.people[i].intent.goal_floor = from.y;
                     h.next = now + 0.22;
                 }
             } else if close || recover {
                 self.people[i].route.clear();
                 self.people[i].route.extend(step);
             } else if now >= h.next {
-                self.people[i].route = self.pursuit_path(at, h.slot);
+                self.people[i].route = self.pursuit_path(i, h.slot);
+                self.people[i].intent.goal_floor = self.unrest.sighting_floor;
                 h.next = now + 0.26 + (i % 5) as f32 * 0.031;
             }
             self.people[i].swing = h

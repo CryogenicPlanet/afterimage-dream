@@ -4,7 +4,7 @@ use crate::{
     data::{ASSETS, Cut, Dream, Mood, Prop, xz},
     geometry::*,
     moulding::Moulding,
-    navigation::Solid,
+    navigation::{Solid, StairLink},
     scenery_edit::{Access, Registry},
     stage::LightPoint,
 };
@@ -295,6 +295,7 @@ pub struct Hotel {
     pub(crate) walls: breach::Walls,
     pub(crate) partition_closed: bool,
     pub solids: Vec<Solid>,
+    pub stairs: Vec<StairLink>,
     pub portals: Vec<crate::portal::Pair>,
     // One range per Mood::props entry, including empty ranges for loose bodies.
     pub prop_solids: Vec<std::ops::Range<usize>>,
@@ -400,6 +401,47 @@ impl Hotel {
         }
         h
     }
+    /// Axis-aligned slab. y is the finished walking surface, not the centre.
+    pub fn deck(&mut self, x: f32, y: f32, z: f32, width: f32, thickness: f32, depth: f32) {
+        let size = vec3(width, thickness, depth);
+        assert!(size.min_element() > 0. && y > 0.);
+        let slab = Solid::new(vec3(x, y - thickness * 0.5, z), size).as_deck();
+        self.room.block(slab.center, slab.size, IVORY);
+        self.solids.push(slab);
+    }
+
+    /// Straight flight from first riser to landing edge. Keep 36 cm clear
+    /// before the first riser. Build switchbacks as flights plus a deck.
+    pub fn staircase(&mut self, from: Vec3, to: Vec3, width: f32) {
+        let delta = to - from;
+        assert!(delta.y > 0. && width >= 0.7 && (delta.x == 0. || delta.z == 0.));
+        let steps = (delta.y / 0.20).ceil() as usize;
+        let stride = delta / steps as f32;
+        let run = vec3(stride.x, 0., stride.z);
+        assert!(
+            run.length() >= 0.22,
+            "Stair treads need at least 22 cm of run"
+        );
+        let across = run.normalize().cross(Vec3::Y).abs() * width;
+        let size = across + run.abs();
+        for i in 1..=steps {
+            let edge = from + stride * i as f32;
+            let p = edge - run * 0.5;
+            self.deck(p.x, p.y, p.z, size.x, stride.y, size.z);
+            // Flush brass strip inset into the leading riser.
+            self.room.block(
+                edge - run - Vec3::Y * 0.032,
+                across * 0.96 + run.normalize().abs() * 0.004 + Vec3::Y * 0.018,
+                GOLD,
+            );
+        }
+        self.stairs.push(StairLink {
+            bottom: from,
+            top: to,
+            width,
+        });
+    }
+
     fn solid(&mut self, x: f32, z: f32, w: f32, h: f32, d: f32) {
         self.collider(Mat4::IDENTITY, vec3(x, h * 0.5, z), vec3(w, h, d));
     }

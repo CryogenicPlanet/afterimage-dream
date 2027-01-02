@@ -566,13 +566,17 @@ impl Game {
         use crate::game::DT;
         let foot = crate::navigation::FOOT_RADIUS;
         let floor = self.people[id].floor;
-        let prev_ground = self.nav.step_floor(at, foot);
+        let prev_ground = self.nav.support_floor(at, floor, foot);
         let to = self.people[id].pos;
-        let ground = self.nav.step_floor(to, foot);
+        let ground = self.nav.support_floor(to, floor, foot);
         let grounded_floor = floor <= prev_ground + 1e-4 && self.people[id].fall == 0.;
         if !self.fleet.active() {
-            if grounded_floor {
-                let y = ground.clamp(0., self.headroom(to).max(0.));
+            if grounded_floor && floor - ground <= crate::navigation::STEP_DOWN {
+                let y = ground.clamp(
+                    0.,
+                    self.headroom_at(to, ground, crate::navigation::BODY_HEIGHT)
+                        .max(0.),
+                );
                 let guest = &mut self.people[id];
                 guest.floor = y;
                 guest.fall = 0.;
@@ -588,12 +592,16 @@ impl Game {
         let mut target = to;
         let mut reacting = false;
         let clear = |world: &Game, p: Vec2, gap: f32| {
-            world.nav.clear(p)
-                && world.camera.p.distance(p)
-                    >= crate::game::clearance(id).min(world.camera.p.distance(at))
+            world
+                .nav
+                .floor_clear(p, world.nav.route_position(at, floor).y)
+                && ((world.feet - floor).abs() >= crate::navigation::BODY_HEIGHT
+                    || world.camera.p.distance(p)
+                        >= crate::game::clearance(id).min(world.camera.p.distance(at)))
                 && world.people.iter().enumerate().all(|(j, a)| {
                     j == id
                         || !world.set.present[j]
+                        || (a.floor - floor).abs() >= crate::navigation::BODY_HEIGHT
                         || p.distance(a.pos) >= gap.min(at.distance(a.pos))
                 })
         };
@@ -627,8 +635,8 @@ impl Game {
         let before = vec3(at.x, floor, at.y);
         let mut lift = self.people[id].fall;
         let dv = self.mood.gravity * DT * 9.81;
-        let target_ground = self.nav.step_floor(target, foot);
-        let goal = if grounded_floor {
+        let target_ground = self.nav.support_floor(target, floor, foot);
+        let goal = if grounded_floor && floor - target_ground <= crate::navigation::STEP_DOWN {
             target_ground
         } else {
             (floor + (lift - dv * 0.5) * DT).max(target_ground)
@@ -663,11 +671,12 @@ impl Game {
             target = at;
             carry = Vec2::ZERO;
         }
-        let final_ground = self.nav.step_floor(target, foot);
-        let y = result
-            .y
-            .max(final_ground)
-            .clamp(0., self.headroom(target).max(0.));
+        let final_ground = self.nav.support_floor(target, result.y, foot);
+        let y = result.y.max(final_ground).clamp(
+            0.,
+            self.headroom_at(target, result.y, crate::navigation::BODY_HEIGHT)
+                .max(0.),
+        );
         let guest = &mut self.people[id];
         guest.floor = y;
         guest.fall = if y <= final_ground + 1e-4 || y != result.y {

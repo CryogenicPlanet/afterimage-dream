@@ -33,7 +33,8 @@ impl Game {
             let facing = delta.normalize_or_zero().dot(view);
             let distance = delta.length();
             let value = distance + 3.25 * (1. - facing);
-            if distance < 2.75
+            if (eye.y - t.point.y).abs() < 2.2
+                && distance < 2.75
                 && (facing > 0.6 || distance < 0.55)
                 && self.camera.pitch < 0.36
                 && value < score
@@ -54,6 +55,7 @@ impl Game {
             && self.set.room().is_none()
             && self.mood.cuts.is_empty()
             && self.mood.breaches.is_empty()
+            && self.feet < 2.2
             && self.camera.p.y < 8.8
             && self.camera.p.x.abs() < 3.4
         {

@@ -290,6 +290,29 @@ impl World {
         self.layout.as_ref()?.wall_panel_pos
     }
 
+    pub fn place_floor(&self, id: &str) -> f32 {
+        let Some(plan) = &self.layout else { return 0. };
+        match id {
+            "memory" | "seam" => plan.vault_floor,
+            _ => STOPS
+                .into_iter()
+                .chain(WATCHERS)
+                .position(|name| name == id)
+                .map(|i| plan.stop_floors[i])
+                .or_else(|| {
+                    plan.leads
+                        .iter()
+                        .find(|lead| lead.id == id)
+                        .map(|lead| lead.floor)
+                })
+                .unwrap_or(0.),
+        }
+    }
+
+    pub fn mark_3d(&self) -> Vec3 {
+        xz(self.mark(), self.place_floor("memory"))
+    }
+
     pub fn mark(&self) -> Vec2 {
         Vec2::from_array(self.room.places["memory"].at)
     }
@@ -586,6 +609,10 @@ impl Game {
         self.set.memory.map(World::vault_approach)
     }
 
+    pub fn vault_approach_3d(&self) -> Option<Vec3> {
+        Some(xz(self.vault_approach()?, self.safe_floor()))
+    }
+
     pub fn reveal_vault(&mut self, reason: &str) {
         let Some(world) = self.set.memory else { return };
         if self.safe_discovered && !self.safe_opened {
@@ -607,8 +634,9 @@ impl Game {
     pub(crate) fn sees_vault(&self, world: &World, range: f32) -> bool {
         let p = world.mark();
         let eye = xz(self.camera.p, self.camera.eye);
-        let safe = xz(p, 1.36);
-        self.camera.p.distance_squared(p) <= range * range
+        let safe = world.mark_3d() + Vec3::Y * 1.36;
+        (self.feet - world.place_floor("memory")).abs() < 2.2
+            && self.camera.p.distance_squared(p) <= range * range
             && self.nav.line(eye, safe)
             && self.world.clear_ray(eye, safe)
             && self.fleet.clear_ray(eye, safe, None)
@@ -617,8 +645,10 @@ impl Game {
     pub(crate) fn vault_passage_open(&self, world: &World) -> bool {
         world.panel().is_some_and(|p| {
             // A peephole or a blast on an unrelated wall isn't a passage.
-            self.vault_approach()
-                .is_some_and(|approach| self.nav.straight(approach, p - Vec2::Y * 0.65))
+            self.vault_approach().is_some_and(|approach| {
+                self.nav
+                    .walk_level(approach, p - Vec2::Y * 0.65, world.place_floor("seam"))
+            })
         })
     }
 
@@ -644,7 +674,12 @@ impl Game {
         };
         if id == "seam" {
             if let Some(p) = world.panel() {
-                let cut = format!("fracture({{x:{},y:1.12,z:{}}},1.66)", p.x, p.y);
+                let cut = format!(
+                    "fracture({{x:{},y:{},z:{}}},1.66)",
+                    p.x,
+                    world.place_floor("seam") + 1.12,
+                    p.y
+                );
                 if let Err(err) = self.rule(&cut, 2) {
                     self.say(err.to_string(), 3.);
                 }
@@ -680,7 +715,7 @@ impl Game {
     pub fn memory_view(&self, world: &World, b: &mut Batch) {
         let t = self.time();
         let mark = world.mark();
-        let q = xz(mark, 1.36 + 0.031 * (t * 2.2).sin());
+        let q = xz(mark, self.safe_floor() + 1.36 + 0.031 * (t * 2.2).sin());
         let sealed = self.has_sealed_safe();
         let gain = if self.remembered() { 0.21 } else { 1. };
         let rim = Paint::new(0xffcb7b, 0.18, 0.72, 0.55 * gain, 4.);
@@ -698,7 +733,7 @@ impl Game {
         let iron = Paint::new(0x2a303d, 0.30, 0.82, 0., 0.);
         let brass = Paint::new(0xdca859, 0.22, 0.88, 0.08, 0.);
         let seam = Paint::new(world.accent, 0.2, 0.2, if sealed { 2.4 } else { 0.4 }, 4.);
-        let base_y = 0.96;
+        let base_y = self.safe_floor() + 0.96;
         let center = xz(mark, base_y + 0.38);
         // Back, left, right, top and bottom vault walls (open front faces +Z).
         b.block(center + vec3(0., 0., -0.27), vec3(0.58, 0.74, 0.055), steel);
@@ -772,7 +807,7 @@ impl Game {
         }
         // The inlay goes dark when this dream has yielded its clue.
         b.disc(
-            xz(mark, 0.955),
+            xz(mark, self.safe_floor() + 0.955),
             0.164,
             0.006,
             Paint::new(world.accent, 0.25, 0.16, 0.52 * gain, 4.),

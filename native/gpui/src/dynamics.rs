@@ -641,7 +641,7 @@ impl Dynamics {
                 .filter(|s| s.upright)
                 .map(|s| Stand::solid(s.prop.at())),
         );
-        Routes::linked(solids, &self.fire.hot, h.bounds, &h.portals)
+        Ok(Routes::linked(solids, &self.fire.hot, h.bounds, &h.portals)?.with_stairs(&h.stairs))
     }
     pub fn tip(&mut self, p: Vec2, direction: Option<Vec2>, gravity: f32) -> bool {
         let Some(s) = self.stands.iter_mut().filter(|s| s.upright).min_by(|a, b| {

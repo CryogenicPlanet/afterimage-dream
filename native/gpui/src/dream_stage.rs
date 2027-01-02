@@ -12,10 +12,13 @@ const SLATE: Paint = Paint::new(0x1e2431, 0.26, 0.15, 0., 1.);
 const ALABASTER: Paint = Paint::new(0xdac2ac, 0.26, 0.07, 0., 1.);
 const GLOW: Paint = Paint::new(0xffdc99, 0.22, 0.3, 3.5, 4.);
 impl Hotel {
-    pub(super) fn keepsake(&mut self, p: Vec2) {
-        let foot = xz(p, 0.);
+    pub(super) fn keepsake(&mut self, foot: Vec3) {
         if self.bounds != Some(BOUNDS) {
-            self.solid(p.x, p.y, 0.48, 0.96, 0.48);
+            self.collider(
+                Mat4::IDENTITY,
+                foot + Vec3::Y * 0.48,
+                vec3(0.48, 0.96, 0.48),
+            );
             for (r, h, y, m) in [
                 (0.32, 0.065, 0.035, SLATE),
                 (0.27, 0.023, 0.077, GOLD),
@@ -122,6 +125,12 @@ impl Hotel {
         for c in &mut velvet.0[..3] {
             *c *= 0.51;
         }
+        for &(p, size) in &plan.decks {
+            self.deck(p.x, p.y, p.z, size.x, size.y, size.z);
+        }
+        for flight in &plan.stairs {
+            self.staircase(flight.bottom, flight.top, flight.width);
+        }
         for wall in &plan.walls {
             self.gallery_wall(*wall, velvet);
         }
@@ -164,10 +173,10 @@ impl Hotel {
             self.writing_table(lead, velvet);
         }
         if let Some(panel) = plan.wall_panel_pos {
-            let lintel = xz(panel, (HEIGHT + 3.05) * 0.5);
+            let lintel = xz(panel, plan.vault_floor + (HEIGHT + 3.05) * 0.5);
             self.block(lintel, vec3(PANEL_WIDTH, HEIGHT - 3.05, 0.32), SLATE);
             self.room.block(
-                xz(panel, HEIGHT - 0.1),
+                xz(panel, plan.vault_floor + HEIGHT - 0.1),
                 vec3(PANEL_WIDTH, 0.2, 0.42),
                 TIMBER,
             );
@@ -250,7 +259,7 @@ impl Hotel {
     // a curtained reliquary and a recessed treasury need different surrounds.
     fn vault_room(&mut self, plan: &DreamLayout, back: Vec2, width: f32, velvet: Paint) {
         let v = plan.vault_pos;
-        let foot = xz(v, 0.);
+        let foot = xz(v, plan.vault_floor);
         let study = plan.concealment == VaultConcealment::BackStudy;
         self.gallery_wall(
             Partition {
@@ -300,7 +309,11 @@ impl Hotel {
             self.block(foot + Vec3::Y * 0.927, vec3(1.54, 0.054, 0.725), GOLD);
             for s in [-1., 1.] {
                 let post = foot + vec3(s * 0.827, 0., -0.067);
-                self.solid(post.x, post.z, 0.34, HEIGHT, 0.34);
+                self.collider(
+                    Mat4::IDENTITY,
+                    post + Vec3::Y * (HEIGHT * 0.5),
+                    vec3(0.34, HEIGHT, 0.34),
+                );
                 self.room
                     .disc(post + Vec3::Y * (HEIGHT / 2.), 0.16, HEIGHT, ALABASTER);
                 for y in [0.15, 0.39, 2.15, 2.23, 3.86, 4.1] {
@@ -323,7 +336,7 @@ impl Hotel {
             }
         }
         self.dust_pool(
-            xz(v, 1.53),
+            xz(v, plan.vault_floor + 1.53),
             0.83,
             1.9,
             22,
@@ -526,8 +539,8 @@ impl Hotel {
     }
 
     fn writing_table(&mut self, lead: &LeadSpot, velvet: Paint) {
-        let p = xz(lead.at, 0.) - Vec3::Z * 0.69;
-        self.solid(p.x, p.z, 1.25, 1., 0.6);
+        let p = xz(lead.at, lead.floor) - Vec3::Z * 0.69;
+        self.collider(Mat4::IDENTITY, p + Vec3::Y * 0.5, vec3(1.25, 1., 0.6));
         self.room.shade(p + Vec3::Y * 0.007, 1.8, 1.05);
         self.room
             .block(p + Vec3::Y * 0.96, vec3(1.25, 0.08, 0.6), TIMBER);

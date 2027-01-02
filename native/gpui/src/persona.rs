@@ -528,16 +528,12 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
                     .collect::<Vec<_>>()
                     .join(", ");
                 let safe_note = if let Some(sp) =
-                    self.safe_position().filter(|_| self.has_sealed_safe())
+                    self.safe_position_3d().filter(|_| self.has_sealed_safe())
                 {
-                    let y = if self.set.memory.is_some() {
-                        1.25
-                    } else {
-                        0.25
-                    };
+                    let y = sp.y;
                     format!(
                         " Sealed safe/strongbox at x={:.2} y={y:.2} z={:.2}: any dramatic physical edit on or near it (blast, fracture, ignite, w.gravity=.2, timeScale, or a crafted breacher) cracks it open.",
-                        sp.x, sp.y
+                        sp.x, sp.z
                     )
                 } else {
                     String::new()
