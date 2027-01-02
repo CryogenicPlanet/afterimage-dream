@@ -1,11 +1,11 @@
 //! A keyboard and mouse pilot for regression runs. Uses scene positions only to
 //! aim and plan. All movement is integrated by the player controller.
 use crate::{
-    data::{bearing, heading},
+    data::{bearing, heading, xz},
     game::{Game, Input, clearance},
 };
-use anyhow::{Result, bail, ensure};
-use glam::Vec2;
+use anyhow::{Context, Result, bail, ensure};
+use glam::{Vec2, Vec3};
 
 pub fn aim(g: &mut Game, target: Vec2, pitch: f32) {
     let yaw = bearing(g.camera.p - target);
@@ -111,9 +111,68 @@ pub fn face_actor(g: &mut Game, id: usize) -> Result<()> {
     );
     Ok(())
 }
+// A projected distance can put the pilot directly underneath a fixture.
+// Keep the stair mouths and landings in order, braking before each turn.
+fn walk_floors(g: &mut Game, goal: Vec3) -> Result<()> {
+    let start = xz(g.camera.p, g.feet);
+    let mut route = g
+        .nav
+        .path_3d(start, goal)
+        .with_context(|| format!("no walk from {start:?} to {goal:?}"))?;
+    for _ in 0..60 * 34 {
+        let Some(&next) = route.last() else {
+            g.input = Input::default();
+            for _ in 0..12 {
+                g.tick();
+            }
+            ensure!(
+                xz(g.camera.p, g.feet).distance(goal) < 0.35,
+                "missed landing {goal:?}"
+            );
+            return Ok(());
+        };
+        let d = next.distance(g.camera.p);
+        if d < 0.09 {
+            route.pop();
+            continue;
+        }
+        aim(g, next, -0.04);
+        g.input = Input {
+            forward: (d * 1.75).min(1.),
+            sprint: d > 1.48,
+            ..Default::default()
+        };
+        g.tick();
+        ensure!(
+            g.nav.player(g.camera.p, g.feet),
+            "walked through a solid at {:?}",
+            xz(g.camera.p, g.feet)
+        );
+        ensure!(g.r.outcome == 0, "unexpected ending {}", g.ending());
+    }
+    bail!(
+        "walk stopped at {:?} en route to {goal:?}, next {:?}",
+        xz(g.camera.p, g.feet),
+        route.last()
+    )
+}
+
 pub fn face_fixture(g: &mut Game, id: &str) -> Result<()> {
     let point = g.location(id).unwrap();
-    drive(g, |_| point, 1.94, -0.39)?;
+    let floor = g.set.memory.map_or(0., |world| world.place_floor(id));
+    if floor > 0. || g.feet > 0. {
+        let goal = match id {
+            // The route to the seam ends outside the false wall. Once the
+            // panel is gone, walk through the opening to the safe itself.
+            "memory" if g.safe_opened => xz(point + Vec2::Y * 1.35, floor),
+            "memory" | "seam" => g.vault_approach_3d().context("missing vault approach")?,
+            _ => xz(point, floor),
+        };
+        walk_floors(g, goal)?;
+        aim(g, point, -0.39);
+    } else {
+        drive(g, |_| point, 1.94, -0.39)?;
+    }
     ensure!(
         g.fixture().is_some_and(|(key, _)| key == id),
         "expected {id} at {point:?}, got {:?} from {:?}",

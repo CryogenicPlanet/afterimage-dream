@@ -714,8 +714,8 @@ impl Game {
     }
     pub fn memory_view(&self, world: &World, b: &mut Batch) {
         let t = self.time();
-        let mark = world.mark();
-        let q = xz(mark, self.safe_floor() + 1.36 + 0.031 * (t * 2.2).sin());
+        let foot = world.mark_3d();
+        let q = foot + Vec3::Y * (1.36 + 0.031 * (t * 2.2).sin());
         let sealed = self.has_sealed_safe();
         let gain = if self.remembered() { 0.21 } else { 1. };
         let rim = Paint::new(0xffcb7b, 0.18, 0.72, 0.55 * gain, 4.);
@@ -733,8 +733,7 @@ impl Game {
         let iron = Paint::new(0x2a303d, 0.30, 0.82, 0., 0.);
         let brass = Paint::new(0xdca859, 0.22, 0.88, 0.08, 0.);
         let seam = Paint::new(world.accent, 0.2, 0.2, if sealed { 2.4 } else { 0.4 }, 4.);
-        let base_y = self.safe_floor() + 0.96;
-        let center = xz(mark, base_y + 0.38);
+        let center = foot + Vec3::Y * 1.34;
         // Back, left, right, top and bottom vault walls (open front faces +Z).
         b.block(center + vec3(0., 0., -0.27), vec3(0.58, 0.74, 0.055), steel);
         b.block(center + vec3(-0.27, 0., 0.), vec3(0.055, 0.74, 0.58), steel);
@@ -807,7 +806,7 @@ impl Game {
         }
         // The inlay goes dark when this dream has yielded its clue.
         b.disc(
-            xz(mark, self.safe_floor() + 0.955),
+            foot + Vec3::Y * 0.955,
             0.164,
             0.006,
             Paint::new(world.accent, 0.25, 0.16, 0.52 * gain, 4.),

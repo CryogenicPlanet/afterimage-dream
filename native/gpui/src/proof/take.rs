@@ -343,7 +343,7 @@ mod tests {
         g.start();
         let take = parse(include_bytes!("../../takes/descend.json")).unwrap();
         let times = measure(&take, &mut g, |_| Ok(())).unwrap();
-        assert_eq!(times.len(), 821);
+        assert_eq!(times.len(), 831);
         let crossings: Vec<_> = times
             .iter()
             .enumerate()
@@ -352,7 +352,7 @@ mod tests {
             .collect();
         assert_eq!(
             crossings,
-            [(99, 1), (212, 2), (356, 3), (681, 2), (721, 1), (761, 0)]
+            [(99, 1), (212, 2), (356, 3), (691, 2), (731, 1), (771, 0)]
         );
         assert_eq!(g.notes.len(), 1);
         assert_eq!(g.scene_id(), times[0].scene);
@@ -419,7 +419,8 @@ mod tests {
         let mut sequence = Vec::new();
         let mut found_sealed_vault = false;
         play(&take, &mut g, &mut |_| Ok(()), &mut |_, g| {
-            found_sealed_vault |= g.dives.depth() == 3 && g.safe_discovered && g.has_sealed_safe();
+            found_sealed_vault |=
+                g.dives.depth() == 3 && g.feet >= 3.7 && g.safe_discovered && g.has_sealed_safe();
             let owner = g.set.memory.map(|w| w.room.host.as_str());
             if sequence.last() != Some(&owner) {
                 sequence.push(owner);

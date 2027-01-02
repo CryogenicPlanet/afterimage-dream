@@ -38,12 +38,12 @@
       {"kind":"bench","at":[-3.5,0,1]},
       {"kind":"bench","at":[-3.5,0,3]},
       {"kind":"bench","at":[-3.5,0,-1.85]},
-      {"kind":"tree","at":[-4.44,0,-6.38]},
+      {"kind":"tree","at":[-4.16,0,-6.38]},
       {"kind":"candelabra","at":[1.67,0,-5.37]},
       {"kind":"bench","at":[3.5,0,1]},
       {"kind":"bench","at":[3.5,0,3]},
       {"kind":"bench","at":[3.5,0,-1.85]},
-      {"kind":"tree","at":[4.44,0,-6.38]},
+      {"kind":"tree","at":[4.16,0,-6.38]},
       {"kind":"microphone","at":[-1.25,0,-4]},
       {"kind":"runner","at":[0,0,0.66]}
     ]
@@ -112,12 +112,12 @@
       {"kind":"fountain","at":[-0.85,0,-3.62]},
       {"kind":"bench","at":[-3.15,0,2.86],"yaw":12},
       {"kind":"bench","at":[3.8,0,2.52],"yaw":-20},
-      {"kind":"tree","at":[-4.77,0,-6.34],"yaw":57,"seed":2},
-      {"kind":"tree","at":[-4.76,0,-1.97],"yaw":135,"seed":5},
-      {"kind":"tree","at":[-4.75,0,5.12],"yaw":114,"seed":3},
-      {"kind":"tree","at":[4.77,0,-6.34],"yaw":57,"seed":2},
-      {"kind":"tree","at":[4.76,0,-1.97],"yaw":135,"seed":5},
-      {"kind":"tree","at":[4.75,0,5.12],"yaw":114,"seed":3}
+      {"kind":"tree","at":[-4.10,0,-6.34],"yaw":57,"seed":2},
+      {"kind":"tree","at":[-4.10,0,-1.97],"yaw":135,"seed":5},
+      {"kind":"tree","at":[-3.87,0,4.67],"yaw":114,"seed":3},
+      {"kind":"tree","at":[4.10,0,-6.34],"yaw":57,"seed":2},
+      {"kind":"tree","at":[4.10,0,-1.97],"yaw":135,"seed":5},
+      {"kind":"tree","at":[3.87,0,4.67],"yaw":114,"seed":3}
     ]
   },
   {

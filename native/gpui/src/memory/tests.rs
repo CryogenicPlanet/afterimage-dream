@@ -1,28 +1,58 @@
 use super::*;
 use crate::{
     data::{bearing, heading},
+    dream_layout::{GALLERY, LOFT, SLAB},
     mastery::Career,
-    proof::face_guest,
+    proof::face_guest as face_ground_guest,
 };
+use glam::Vec3Swizzles;
+
 fn game(index: u32, tier: u8) -> Game {
     let mut g = Game::new(1737324 + index).unwrap();
     g.dives.loadout = crate::mastery::Loadout::staged(tier);
     g.start();
     g
 }
+fn face_guest(g: &mut Game, who: usize) -> Result<()> {
+    let floor = g.people[who].floor;
+    stand(g, floor);
+    if floor == 0. {
+        return face_ground_guest(g, who);
+    }
+    g.camera.p = g.people[who].pos + Vec2::Y;
+    g.camera.yaw = 0.;
+    g.camera.pitch = 0.;
+    ensure!(
+        g.focus() == Some(who) && g.can_talk(who),
+        "unable to approach upstairs guest"
+    );
+    Ok(())
+}
+
 fn descend(g: &mut Game, who: usize) {
     face_guest(g, who).unwrap();
     assert!(g.focus_hint(who).contains("Enter dream"), "{}", NAMES[who]);
     g.enter_dream().unwrap();
     assert_eq!(g.set.memory.unwrap().owner, who);
 }
+fn stand(g: &mut Game, floor: f32) {
+    g.feet = floor;
+    g.camera.eye = floor + 1.63;
+}
+
 fn collect(g: &mut Game) {
+    let floor = g.safe_floor();
     let p = g.set.memory.unwrap().mark();
     if let Some(panel) = g.set.memory.unwrap().panel()
         && g.has_sealed_safe()
     {
         let approach = g.vault_approach().unwrap();
-        assert!(g.nav.route(g.camera.p, approach).is_some());
+        assert!(
+            g.nav
+                .path_3d(xz(g.camera.p, g.feet), xz(approach, floor))
+                .is_some()
+        );
+        stand(g, floor);
         g.camera.p = approach;
         g.camera.yaw = bearing(approach - panel);
         g.camera.pitch = -0.32;
@@ -33,9 +63,11 @@ fn collect(g: &mut Game) {
     let entry = g.camera.p;
     for i in 0..48 {
         let spot = p + heading(std::f32::consts::TAU * i as f32 / 48.) * 1.56;
-        if !g.nav.player(spot, 0.) || g.nav.route(entry, spot).is_none() {
+        if !g.nav.player(spot, floor) || g.nav.path_3d(xz(entry, g.feet), xz(spot, floor)).is_none()
+        {
             continue;
         }
+        stand(g, floor);
         g.camera.p = spot;
         g.camera.yaw = bearing(spot - p);
         g.camera.pitch = -0.29;
@@ -439,6 +471,7 @@ fn inner_dream_exit_names_exact_cause_for_timeout_capture_and_wake() {
 #[test]
 fn every_wing_is_connected_and_every_vault_is_hidden() {
     for owner in [1, 3, 4, 5, 6, 7] {
+        let mut floors = std::collections::BTreeSet::new();
         let mut kinds = std::collections::BTreeSet::new();
         let mut vaults = std::collections::BTreeSet::new();
         let mut junctions = std::collections::BTreeSet::new();
@@ -460,60 +493,122 @@ fn every_wing_is_connected_and_every_vault_is_hidden() {
                     .map(|d| (d.at.x > 0., d.at.y > plan.foyer))
                     .collect::<Vec<_>>(),
             );
-            let g = Game::load_scene(seed, world.stage(), None).unwrap();
-            let entry = g.camera.p;
-            let detail = format!("{} seed {seed} {:?}", world.room.host, plan.concealment);
-            assert!(g.nav.clear(entry), "{detail}");
-            // Routes can snap a blocked destination to the nearest cell. Test
-            // the exact stops and both directions against the furnished mesh.
-            let points: Vec<_> = plan
+            let mut g = Game::load_scene(seed, world.stage(), None).unwrap();
+            let entry = xz(g.camera.p, 0.);
+            let detail = format!(
+                "{} seed {seed} {:?} at {}",
+                world.room.host, plan.concealment, plan.vault_floor
+            );
+            assert_eq!(plan.stairs, repeat.stairs);
+            assert_eq!(plan.decks, repeat.decks);
+            assert_eq!(plan.stairs, g.nav.stairs);
+            assert!(plan.decks.iter().any(|(p, _)| p.y == GALLERY));
+            assert_eq!(plan.decks.iter().any(|(p, _)| p.y == LOFT), plan.loft);
+            assert!(plan.stairs.iter().any(|s| s.top.y == GALLERY));
+            assert_eq!(plan.stairs.iter().any(|s| s.top.y == LOFT), plan.loft);
+            assert!(plan.leads.iter().any(|l| l.floor == 0.));
+            assert!(plan.leads.iter().any(|l| l.floor == GALLERY));
+            for stops in [&plan.stop_floors[..4], &plan.stop_floors[4..]] {
+                assert!(stops.contains(&0.) && stops.contains(&GALLERY));
+            }
+            for &[a, b] in &plan.rails {
+                assert!(
+                    !g.nav.player(a.lerp(b, 0.5).xz(), a.y),
+                    "{detail} missing rail {a:?} -> {b:?}"
+                );
+            }
+            floors.insert(plan.vault_floor.to_bits());
+            let goal = g.vault_approach_3d().unwrap();
+            // Check exact support and exercise the whole patrol, including
+            // transitions between floors and every dreamer's escape route.
+            let points = plan
                 .stops
                 .iter()
-                .copied()
-                .map(Vec2::from_array)
-                .chain(plan.leads.iter().map(|l| l.at))
-                .chain([entry, plan.vault_approach])
-                .collect();
-            for &p in &points {
+                .zip(plan.stop_floors)
+                .map(|(p, y)| xz(Vec2::from_array(*p), y))
+                .chain(plan.leads.iter().map(|l| xz(l.at, l.floor)))
+                .chain([goal, entry]);
+            let mut from = entry;
+            for p in points {
                 assert!(
-                    world.room.contains(p.into()) && g.nav.clear(p) && g.nav.player(p, 0.),
+                    world.room.contains(p.xz().into())
+                        && g.nav.floor_clear(p.xz(), p.y)
+                        && g.nav.player(p.xz(), p.y),
                     "{detail} blocked {p:?}"
                 );
-                for &from in &points {
+                for (a, b) in [(from, p), (entry, p), (p, goal)] {
                     assert!(
-                        g.nav.route(from, p).is_some(),
-                        "{detail} unreachable {from:?} -> {p:?}"
+                        g.nav.path_3d(a, b).is_some(),
+                        "{detail} unreachable {a:?} -> {b:?}"
                     );
                 }
+                from = p;
             }
-            assert!(plan.vault_pos.distance(entry) >= 8.);
-            assert!(
-                !g.nav.line(xz(entry, 1.62), xz(plan.vault_pos, 1.36)),
-                "{detail}"
-            );
+            let eye = entry + Vec3::Y * 1.62;
+            let safe = world.mark_3d() + Vec3::Y * 1.36;
+            assert!(safe.distance(entry) >= 8.);
+            assert!(!g.nav.line(eye, safe), "{detail} exposed");
             assert!(
                 plan.walls.iter().any(|w| {
                     let d = if w.side {
-                        glam::vec2(0.32, w.length)
+                        vec3(0.32, GALLERY - SLAB, w.length)
                     } else {
-                        glam::vec2(w.length, 0.32)
+                        vec3(w.length, GALLERY - SLAB, 0.32)
                     };
-                    crate::navigation::Solid::base(w.at.x, w.at.y, d.x, 3., d.y)
-                        .crosses(xz(entry, 1.62), xz(plan.vault_pos, 1.36))
-                }),
+                    crate::navigation::Solid::new(xz(w.at, w.floor + d.y * 0.5), d)
+                        .crosses(eye, safe)
+                }) || plan
+                    .decks
+                    .iter()
+                    .any(
+                        |&(p, d)| crate::navigation::Solid::new(p - Vec3::Y * d.y * 0.5, d)
+                            .crosses(eye, safe)
+                    ),
                 "{detail} no architectural occlusion"
             );
-            let front = plan.vault_pos + Vec2::Y * 1.35;
-            assert!(g.nav.clear(front), "{detail} blocked safe front");
+            let front = world.mark_3d() + Vec3::Z * 1.35;
+            assert!(
+                g.nav.floor_clear(front.xz(), front.y),
+                "{detail} blocked safe front"
+            );
             assert_eq!(
-                g.nav.route(entry, front).is_none(),
+                g.nav.path_3d(entry, front).is_none(),
                 plan.wall_panel_pos.is_some(),
                 "{detail}"
             );
             for lead in &plan.leads {
                 assert!(!lead.note.contains("{who}"));
             }
+            if goal.y > 0. {
+                g.camera.p = front.xz();
+                assert!(!g.sees_vault(world, 4.2));
+                assert!(!g.maybe_breach_safe(&[safe.xz()], true, &mut Default::default()));
+                assert!(g.has_sealed_safe());
+                g.camera.p = entry.xz();
+            }
+            // Walk the actual route from the threshold onto each landing.
+            // Remove moving actors only, leaving all furnishings and rails.
+            g.set.present.fill(false);
+            for y in plan.floors().skip(1) {
+                let stair = plan.stairs.iter().find(|s| s.top.y == y).unwrap();
+                let end = stair.top + xz((stair.top - stair.bottom).xz().normalize(), 0.) * 0.75;
+                let start = xz(g.camera.p, g.feet);
+                let path = g
+                    .nav
+                    .path_3d(start, end)
+                    .unwrap_or_else(|| panic!("{detail} no climb {start:?} -> {end:?}"));
+                for &p in path.iter().rev() {
+                    g.walk(p - g.camera.p);
+                    assert!(
+                        g.camera.p.distance(p) < 0.03,
+                        "{detail} snagged {:?} -> {p:?} path {path:?}",
+                        xz(g.camera.p, g.feet)
+                    );
+                }
+                assert!((g.feet - y).abs() < 0.01, "{detail} feet {}", g.feet);
+            }
         }
+        assert_eq!(floors.len(), 3);
         assert_eq!(kinds.len(), 3);
         assert!(vaults.len() >= 60);
         assert!(junctions.len() >= 4);
@@ -532,7 +627,8 @@ fn discovery_needs_sight_and_breaching_needs_a_local_edit_or_a_real_passage() {
         assert_eq!(g.safe_position(), None);
         assert!(g.goal().contains("hidden vault"));
         assert!(
-            !g.nav.line(xz(g.camera.p, 1.62), xz(p, 1.36)),
+            !g.nav
+                .line(xz(g.camera.p, 1.62), world.mark_3d() + Vec3::Y * 1.36),
             "{} exposed",
             world.room.host
         );
@@ -541,10 +637,11 @@ fn discovery_needs_sight_and_breaching_needs_a_local_edit_or_a_real_passage() {
         assert!(!g.safe_discovered && g.has_sealed_safe());
         if let Some(plan) = &world.layout {
             for lead in &plan.leads {
+                stand(&mut g, lead.floor);
                 g.camera.p = lead.at + Vec2::Y * 1.1;
                 g.camera.yaw = 0.;
                 g.camera.pitch = -0.38;
-                assert!(g.nav.player(g.camera.p, 0.));
+                assert!(g.nav.player(g.camera.p, lead.floor));
                 assert_eq!(g.fixture().unwrap().0, lead.id);
                 assert!(g.use_fixture());
                 assert!(g.notes.contains(&lead.note));
@@ -553,13 +650,19 @@ fn discovery_needs_sight_and_breaching_needs_a_local_edit_or_a_real_passage() {
         }
         let approach = g.vault_approach().unwrap();
         g.camera.p = approach;
+        stand(&mut g, world.place_floor("memory"));
         g.camera.yaw = bearing(approach - p);
         g.camera.pitch = -0.3;
         g.advance(0.05);
         if let Some(panel) = world.panel() {
             assert!(!g.safe_discovered);
             g.rule(
-                &format!("fracture({{x:{},y:1.3,z:{}}},0.21)", panel.x, panel.y),
+                &format!(
+                    "fracture({{x:{},y:{},z:{}}},0.21)",
+                    panel.x,
+                    world.place_floor("seam") + 1.3,
+                    panel.y
+                ),
                 1,
             )
             .unwrap();
@@ -588,7 +691,12 @@ fn a_dreamer_can_give_away_the_vault_without_cracking_it() {
     let mut g = game(0, 0);
     descend(&mut g, 1);
     let approach = g.vault_approach().unwrap();
-    assert!(g.go(1, approach, "Checking the gallery", 3.));
+    assert!(g.go_3d(
+        1,
+        g.vault_approach_3d().unwrap(),
+        "Checking the gallery",
+        3.
+    ));
     g.reveal_vault("Julian checks the passage.");
     assert!(g.safe_discovered && g.has_sealed_safe());
     assert!(!g.goal().contains("Search"));
@@ -621,6 +729,7 @@ fn upstairs_safe_and_lead_require_their_own_storey_even_with_an_open_panel() {
     g.set = world.stage();
     g.set.present.fill(false);
     let mut h = crate::hotel::Hotel::default();
+    h.bounds = Some(dream_layout::BOUNDS);
     h.deck(p.x, 3.85, p.y + 1., 6., 0.25, 5.);
     h.deck(lead.x, 3.85, lead.y, 4., 0.25, 4.);
     h.staircase(xz(p + Vec2::Y * 9.5, 0.), xz(p + Vec2::Y * 3.5, 3.85), 1.6);
@@ -649,4 +758,51 @@ fn upstairs_safe_and_lead_require_their_own_storey_even_with_an_open_panel() {
     assert!(g.safe_position_3d().unwrap().distance(xz(p, 5.10)) < 1e-4);
     assert!(g.maybe_breach_safe(&[p], false, &mut Default::default()));
     assert!(g.safe_discovered && g.safe_opened);
+}
+
+#[test]
+fn a_rattled_host_climbs_to_the_hidden_study() {
+    for (index, owner) in [(0, 3), (0, 6), (1, 5)] {
+        let mut g = game(index, 0);
+        assert!(g.inspect("kitchen"));
+        descend(&mut g, owner);
+        let at = g.vault_approach_3d().unwrap();
+        assert!(at.y > 3.7);
+        assert_eq!(g.people[owner].floor, 0.);
+        face_guest(&mut g, owner).unwrap();
+        g.local_reply(owner, "The kitchen ledger contradicts that.");
+        assert_eq!(g.mind.cast[owner].stage, crate::mind::RevealStage::Rattled);
+        assert!(g.dialogue.check.is_some());
+        g.camera.p = glam::vec2(0., 17.);
+        for _ in 0..48 * 60 {
+            g.tick();
+            let host = &g.people[owner];
+            if xz(host.pos, host.floor).distance(at) < 1.1 {
+                break;
+            }
+        }
+        let host = &g.people[owner];
+        assert!(
+            xz(host.pos, host.floor).distance(at) < 1.1,
+            "{} at {:?}, target {:?}, route {:?}",
+            NAMES[owner],
+            xz(host.pos, host.floor),
+            at,
+            host.route
+        );
+    }
+}
+
+#[test]
+fn the_player_can_walk_through_a_breached_loft_panel() -> Result<()> {
+    let mut g = game(0, 0);
+    descend(&mut g, 7);
+    assert_eq!(g.safe_floor(), LOFT);
+    crate::playtest::face_fixture(&mut g, "seam")?;
+    assert_eq!(g.feet, LOFT);
+    assert!(g.use_fixture());
+    assert!(g.safe_opened, "{}", g.speech);
+    crate::playtest::face_fixture(&mut g, "memory")?;
+    assert!(g.use_fixture() && g.remembered());
+    Ok(())
 }
