@@ -1,6 +1,7 @@
 //! Resolution-independent GPUI overlay. The game never bakes text into the
 //! camera texture so retina text stays sharp when the scene budget changes.
 mod architect;
+mod case_board;
 
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
 #[action(no_json)]
@@ -321,15 +322,6 @@ fn notes(g: &Game, selection: Option<usize>, view: [f32; 2]) -> Div {
         );
     }
     let mut rows = div().flex().flex_col().gap(px(8.));
-    // Keep the answer controls reachable with a long list of keepsakes.
-    let evidence = |rows: Div| {
-        div()
-            .id(("evidence", g.scene_id() as usize))
-            .min_h_0()
-            .max_h(px((height - 330.).clamp(88., 470.)))
-            .overflow_y_scroll()
-            .child(rows)
-    };
     let close = |label: &'static str| {
         footer()
             .child(link("N", "n", label))
@@ -341,81 +333,6 @@ fn notes(g: &Game, selection: Option<usize>, view: [f32; 2]) -> Div {
                 ))
             })
     };
-    if let Some(i) = g.subject() {
-        let mind = &g.mind.cast[i];
-        rows = rows.child(small(if mind.leverage.is_empty() {
-            format!(
-                "{} · Bring up a place you searched or a witness you heard. Watch where they go.",
-                NAMES[i]
-            )
-        } else {
-            format!(
-                "{} · {} · Leverage used · {}",
-                NAMES[i],
-                mind.stage.stance(),
-                mind.leverage.join(", ").replace('_', " ")
-            )
-        }));
-        let fresh = g.unused_leverage(i);
-        if !fresh.is_empty() && mind.stage != crate::mind::RevealStage::Cracked {
-            rows = rows.child(
-                small(format!(
-                    "Leverage gathered · {}",
-                    fresh.join(", ").replace('_', " ")
-                ))
-                .text_color(rgb(CREAM)),
-            );
-        }
-        if g.set.memory.is_some() && mind.seed.is_none() {
-            rows = rows.child(small("Tab · “Plant seed: I should stay.” Echo the thought and stir the room. Only deep ideas take root."));
-        }
-        for (name, mind) in NAMES.iter().zip(&g.mind.cast) {
-            if let Some(seed) = &mind.seed {
-                let state = if mind.is_adopted() {
-                    "their own idea"
-                } else if seed.layer_depth < 2 {
-                    "too shallow"
-                } else if seed.conviction >= 50 {
-                    "taking root"
-                } else {
-                    "a passing thought"
-                };
-                rows = rows.child(small(format!(
-                    "{name} · Planted in layer {} at {:02}:{:02} · {state} · “{}”",
-                    seed.layer_depth,
-                    seed.planted_at as u32 / 60,
-                    seed.planted_at as u32 % 60,
-                    seed.thesis
-                )));
-            }
-        }
-    }
-    if let Some(world) = g.set.memory {
-        for note in g.notes.iter().rev() {
-            rows = rows.child(small(note).text_color(rgb(CREAM)));
-        }
-        let more = if g.dives.depth() < g.dives.limit() {
-            "Face another guest and press F to go deeper."
-        } else {
-            g.dives.at_limit()
-        };
-        return page(
-            view,
-            600.,
-            div()
-                .gap(px(12.))
-                .child(caption(g.dives.path_label().replace("  /  ", ", ")))
-                .child(title(&world.room.title, 34.))
-                .child(small(&world.hint))
-                .child(title(&g.dream.mission().question, 20.).mt(px(8.)))
-                .child(evidence(rows))
-                .child(small(format!(
-                    "{more} In play, R wakes you to {}.",
-                    g.dives.parent()
-                )))
-                .child(close("Resume")),
-        );
-    }
     if let Some(c) = g.contract() {
         let hint = match g.set.depth {
             Depth::Memory => unreachable!("personal visits have no portrait contract"),
@@ -467,121 +384,15 @@ fn notes(g: &Game, selection: Option<usize>, view: [f32; 2]) -> Div {
                 .child(close("Resume")),
         );
     }
-    for (id, a) in g.people[..NAMES.len()].iter().enumerate() {
-        if let Some(job) = a.errand {
-            rows = rows.child(small(format!("{}: {}", NAMES[id], job.description())));
-        }
-    }
-    if g.notes.is_empty() {
-        rows = rows.child(small(&g.dream.mission().lead));
-    }
-    for note in g.notes.iter().rev() {
-        rows = rows.child(small(note).text_color(rgb(CREAM)));
-    }
-    let mut names = div().flex().gap(px(20.)).mt(px(10.));
-    let clue_matches = |i: usize| -> usize {
-        let name = NAMES[i];
-        let initial = &name[..1];
-        let last = &name[name.len() - 2..];
-        g.notes
-            .iter()
-            .filter(|note| {
-                // Skip the dreamer's own prefix ("Mira  /  ...") when counting suspect matches.
-                let body = note.split_once("  /  ").map_or(note.as_str(), |(_, b)| b);
-                body.contains(name)
-                    || body.contains(&format!("“{initial}”"))
-                    || body.contains(&format!("tagged {initial}."))
-                    || body.contains(&format!("initial {initial}"))
-                    || body.contains(&format!("“{last}”"))
-                    || body.contains(&format!("ending in {last}"))
-            })
-            .count()
-    };
-    let best_match = (2..6).map(clue_matches).max().unwrap_or(0);
-    for i in 2..6 {
-        let chosen = selection == Some(i);
-        let hits = clue_matches(i);
-        let leading = best_match > 0 && hits == best_match;
-        names = names.child(
-            div()
-                .id(("suspect", i))
-                .flex_1()
-                .pt(px(10.))
-                .border_t(px(1.5))
-                .border_color(rgba(if chosen {
-                    0xdec08aff
-                } else if leading {
-                    0xdec08a80
-                } else {
-                    0xf6eedc34
-                }))
-                .text_color(rgb(if chosen { CREAM } else { DIM }))
-                .hover(|d| d.text_color(rgb(0xffffff)).border_color(rgb(CREAM)))
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, press(["1", "2", "3", "4"][i - 2]))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(9.))
-                        .child(serif(NAMES[i], 23.))
-                        .child(caption((i - 1).to_string())),
-                )
-                .child(
-                    small(if hits > 0 {
-                        format!(
-                            "{}  ·  {} {}",
-                            JOBS[i],
-                            hits,
-                            if hits == 1 { "clue" } else { "clues" }
-                        )
-                    } else {
-                        JOBS[i].to_owned()
-                    })
-                    .text_color(rgb(if leading { GOLD } else { MUTED })),
-                ),
-        );
-    }
-    let wait = g.guess_at - g.time();
-    // Always in the same place, so the way out never moves.
-    let answer = if wait > 0. {
-        div().child(small(format!(
-            "You can answer again in {:.0} s.",
-            wait.ceil()
-        )))
-    } else if let Some(i) = selection {
-        div()
-            .flex()
-            .child(link("↵", "enter", format!("Answer {}", NAMES[i])))
-    } else {
-        div().child(small("Choose a guest to answer."))
-    };
-    page(
+    case_board::board(
+        g,
+        selection,
         view,
-        620.,
-        div()
-            .gap(px(12.))
-            .child(title(&g.dream.mission().question, 34.))
-            .when(g.can_dive(), |p| {
-                p.child(small(format!(
-                    "{} sedation holds {} {} of {} seconds.",
-                    g.dives.loadout.selected().name(),
-                    g.dives.limit(),
-                    if g.dives.limit() == 1 {
-                        "layer"
-                    } else {
-                        "layers"
-                    },
-                    g.dives.seconds()
-                )))
-            })
-            .child(evidence(rows))
-            .child(names)
-            .child(answer)
-            .child(
-                close("Return to the wedding")
-                    .child(small(format!("Seed {}", g.dream.seed)).ml_auto()),
-            ),
+        close(if g.set.memory.is_some() {
+            "Resume"
+        } else {
+            "Return to the wedding"
+        }),
     )
 }
 fn footer() -> Div {
@@ -937,13 +748,7 @@ pub(crate) fn overlay(
         })
         .when(g.save_issue, |s| s.child(save_warning()));
     let objective_hint = if g.set.memory.is_some() {
-        Some(if g.has_sealed_safe() {
-            "Tab   Crack safe     R   Wake     N   Notes"
-        } else if g.dives.depth() < g.dives.limit() {
-            "F   Dive deeper     R   Wake     N   Notes"
-        } else {
-            "R   Wake     N   Notes"
-        })
+        Some(vault_hint(g))
     } else if g.sandbox {
         Some("Tab   Architect     G   Graphics & Lens     F   Enter a dream")
     } else if g.can_dive() {
@@ -983,7 +788,7 @@ pub(crate) fn overlay(
             .max_w(px(width * 0.5 - 32.))
             .flex()
             .flex_col()
-            .gap(px(16.))
+            .gap(px(if height < 620. { 8. } else { 16. }))
     };
     let left = column().items_start().child(summary).when_some(
         (g.mode != Mode::Chat(Channel::Architect))
@@ -1011,9 +816,20 @@ pub(crate) fn overlay(
         );
         Some(hints(&format!("{}     {action}", g.lens_label())))
     } else if g.excursion.is_none()
-        && let Some(label) = g
-            .mechanism_label()
-            .or_else(|| g.fixture().map(|(_, label)| label))
+        && let Some(label) = g.mechanism_label()
+    {
+        Some(hints(&format!("E   {label}")))
+    } else if g.seam_in_view() {
+        let press = if matches!(g.fixture(), Some(("seam", _))) {
+            "     E   Press brass seam"
+        } else {
+            ""
+        };
+        Some(hints(&format!(
+            "A faint seam of light under the crooked mirror     Tab   Ask the Architect to open the wall{press}"
+        )))
+    } else if g.excursion.is_none()
+        && let Some((_, label)) = g.fixture()
     {
         Some(hints(&format!("E   {label}")))
     } else {
@@ -1190,7 +1006,7 @@ pub(crate) fn overlay(
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(12.))
+            .gap(px(if height < 620. { 8. } else { 12. }))
             .when_some(prompt, |c, row| {
                 c.child(glow().debug_selector(|| "prompt".into()).child(row))
             })
@@ -1214,9 +1030,28 @@ pub(crate) fn overlay(
     )
 }
 
+fn vault_hint(g: &Game) -> &'static str {
+    if g.remembered() {
+        "Memory taken     R   Trigger the Kick     N   Notes"
+    } else if g.safe_opened {
+        "E   Take memory     R   Kick"
+    } else if g.safe_discovered {
+        "Tab   Crack safe     R   Wake     N   Notes"
+    } else {
+        "N   Case board     R   Wake"
+    }
+}
+
 fn controls_hint(g: &Game, captured: bool) -> Option<String> {
     const LEAVE: &str = "E   Return     Tab   Architect";
-    if let Some(hint) = g.grip_hint().or_else(|| g.equipment.hint()) {
+    if let Some(hint) = g.grip_hint() {
+        return Some(if g.carrying() {
+            "Q   Drop     Click or V   Throw to distract".into()
+        } else {
+            format!("{hint}     V   Throw to distract")
+        });
+    }
+    if let Some(hint) = g.equipment.hint() {
         return Some(hint);
     }
     let Some(e) = &g.excursion else {
@@ -1282,6 +1117,33 @@ mod tests {
                 &[None, None],
                 &self.company,
             )
+        }
+    }
+
+    #[gpui::test]
+    fn a_full_case_board_keeps_the_suspects_and_answer_in_reach(cx: &mut TestAppContext) {
+        let mut game = Game::new(1737324).unwrap();
+        game.start();
+        game.mode(Mode::Notes(Some(3)));
+        game.notes = vec!["A very long field note. ".repeat(12); 22];
+        let company = Company::new(&crate::data::Resources::locate().unwrap(), true);
+        let (_, cx) = cx.add_window_view(|_, _| Probe { game, company });
+        let cx: &mut VisualTestContext = cx;
+        for (w, h) in [(750., 500.), (1024., 640.), (1280., 800.)] {
+            cx.simulate_resize(size(px(w), px(h)));
+            cx.run_until_parked();
+            let mut bottom = px(0.);
+            for name in ["suspects", "dossier", "answer", "resume"] {
+                let bounds = cx.debug_bounds(name).expect(name);
+                assert!(
+                    bounds.top() >= bottom
+                        && bounds.bottom() <= px(h)
+                        && bounds.right() <= px(w)
+                        && bounds.size.height >= px(18.),
+                    "{name} at {w}×{h}: {bounds:?}, previous row ended at {bottom:?}"
+                );
+                bottom = bounds.bottom();
+            }
         }
     }
 

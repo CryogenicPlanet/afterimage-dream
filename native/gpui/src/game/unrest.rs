@@ -3,7 +3,28 @@
 //! for a hunt, but once out of sight they have only a last known position.
 use super::{CAST, Camera, DT, Game, Hunter, NAMES, heading, xz};
 use crate::vigilance::{CHALLENGE, HUNT, WATCH};
-use glam::Vec2;
+use crate::{
+    native::{CONTACT_KIND_ACTOR, CONTACT_KIND_LOOSE},
+    sound::SoundKind,
+};
+use glam::{Vec2, Vec3, Vec3Swizzles};
+
+const TURN: f32 = 0.52;
+#[derive(Clone, Copy, PartialEq)]
+enum Noise {
+    Clatter,
+    Vault,
+}
+
+#[derive(Clone, Copy)]
+struct Search {
+    who: usize,
+    epoch: u32,
+    at: Vec3,
+    noise: Noise,
+    start: f32,
+    spotted: Option<f32>,
+}
 
 const SHOVE: f32 = 0.28;
 const GUARD_SPACE: f32 = 0.81;
@@ -43,6 +64,10 @@ struct Contact {
 #[derive(Default)]
 pub(crate) struct Unrest {
     looks: Vec<Gaze>,
+    searches: Vec<Search>,
+    heard_throw: Option<(i32, f32)>,
+    parcel: Option<(i32, f32, Vec3, Vec3)>,
+    signal: Option<(f32, &'static str)>,
     boundary: Option<Boundary>,
     lowering: Option<(usize, f32)>,
     until: f32,
@@ -71,9 +96,21 @@ impl Unrest {
     pub(crate) fn looks(&self, i: usize, now: f32) -> bool {
         self.intercepted(i)
             || self
+                .searches
+                .iter()
+                .any(|s| s.who == i && s.spotted.is_some())
+            || self
                 .looks
                 .iter()
                 .any(|g| g.who == i && now >= g.turns && now < g.releases)
+    }
+
+    pub(super) fn investigation(&self, i: usize, epoch: u32, now: f32) -> Option<(Vec3, bool)> {
+        let s = self
+            .searches
+            .iter()
+            .find(|s| s.who == i && s.epoch == epoch)?;
+        Some((s.at, now < s.start + TURN || s.spotted.is_some()))
     }
 
     // Push through the normal player sweep, a little at a time. Neither a
@@ -141,6 +178,11 @@ impl Game {
         (self.unrest.mix, latest)
     }
     pub(crate) fn pressure_hint(&self) -> Option<&'static str> {
+        if let Some((until, text)) = self.unrest.signal
+            && self.ui_time() < until
+        {
+            return Some(text);
+        }
         if self.hunted() {
             if self.excursion.is_some() {
                 return Some("Your body is exposed   ·   E   Return");
@@ -205,17 +247,238 @@ impl Game {
         }
     }
 
+    // The dynamics log omits room contacts for the hotel's stock suitcases
+    // and gifts. Detect the abrupt loss of momentum in their Jolt poses.
+    fn parcel_contact(&mut self, id: i32, released: f32) -> Option<Vec3> {
+        let body = self
+            .world
+            .bodies
+            .iter()
+            .find(|b| b.id == id && b.custom.is_none())?;
+        let pos = body.center();
+        let previous = self
+            .unrest
+            .parcel
+            .filter(|&(key, time, ..)| key == id && time == released);
+        let travel = previous.map_or(Vec3::ZERO, |(_, _, last, _)| pos - last);
+        self.unrest.parcel = Some((id, released, pos, travel));
+        let (_, _, _, before) = previous?;
+        // Teleportation and an ordinary ballistic arc aren't impacts.
+        if before.length() > 0.6
+            || travel.length() > 0.6
+            || before.length() - travel.length() < 0.85 * DT
+        {
+            return None;
+        }
+        let hit = pos + (before - travel).normalize_or_zero() * body.body_bounds().size * 0.5;
+        self.story_sound(SoundKind::Knock, hit, 10., 0.68, 0.84);
+        Some(hit)
+    }
+
+    // One distraction per release. Read the same tick as feel_objects, before
+    // it advances the cursor. A direct hit still belongs to the injury system.
+    pub(super) fn hear_throw(&mut self) {
+        let Some((id, released)) = self.world.thrown else {
+            return;
+        };
+        if self.unrest.heard_throw == Some((id, released)) {
+            return;
+        }
+        let hit = self.world.impacts_since(self.felt).find(|h| {
+            !h.persisted
+                && h.normal_speed >= 0.8
+                && h.time >= released
+                && (h.handle_a == id || (h.kind_b == CONTACT_KIND_LOOSE && h.handle_b == id))
+        });
+        let at = if let Some(hit) = hit {
+            if hit.kind_b == CONTACT_KIND_ACTOR {
+                self.unrest.heard_throw = Some((id, released));
+                return;
+            }
+            hit.pos
+        } else if let Some(pos) = self.parcel_contact(id, released) {
+            pos
+        } else {
+            return;
+        };
+        self.unrest.heard_throw = Some((id, released));
+        let floor = self.nav.route_position(at.xz(), at.y).y;
+        if self.distract_watchers(at, floor, Noise::Clatter) {
+            self.watcher_signal("A watcher turns toward the clatter.", 2.4);
+        }
+    }
+
+    pub(super) fn rush_vault(&mut self, at: Vec3, floor: f32) {
+        let turned = self.distract_watchers(at, floor, Noise::Vault);
+        self.watcher_signal(
+            if turned {
+                "The dream shudders. Projections turn toward the vault."
+            } else {
+                "The dream shudders. The vault is open."
+            },
+            3.,
+        );
+        self.story_sound(SoundKind::Bell, at, 18., 0.68, 0.56);
+        let now = self.ui_tick();
+        self.construction.flux.commit(now, &[]);
+        self.construction.flux.reveal(now, at.to_array());
+    }
+
+    fn watcher_signal(&mut self, text: &'static str, seconds: f32) {
+        self.unrest.signal = Some((self.ui_time() + seconds, text));
+    }
+
+    fn suspicious(&mut self, i: usize) {
+        let line = if self.set.memory.is_some() {
+            "A projection stops and watches you."
+        } else {
+            "A guest stops and watches you."
+        };
+        if self
+            .unrest
+            .signal
+            .is_some_and(|(until, text)| text == line && until > self.ui_time())
+        {
+            return;
+        }
+        self.watcher_signal(line, 1.25);
+        self.story_sound(
+            SoundKind::Bell,
+            self.people[i].sight_point(1.5),
+            16.,
+            0.36,
+            0.52,
+        );
+    }
+
+    fn distract_watchers(&mut self, at: Vec3, floor: f32, noise: Noise) -> bool {
+        if self.mood.fire || self.hunted() {
+            return false;
+        }
+        let (range, activity) = match noise {
+            Noise::Clatter => (10., "Investigating the clatter"),
+            Noise::Vault => (14., "Checking the vault"),
+        };
+        let mut nearby = Vec::new();
+        for i in NAMES.len()..CAST {
+            let a = &self.people[i];
+            let ear = a.sight_point(1.56);
+            let d = ear.distance(at);
+            if d > range
+                || !self.free_watcher(i)
+                || self.unrest.intercepted(i)
+                || self.party.is_waiter(i)
+                || self.party.is_seated_or_claiming(i)
+            {
+                continue;
+            }
+            // The vault shakes the building. A loose prop is muffled by walls.
+            if noise == Noise::Clatter && d > range * self.sound_transmission(ear, at, None, false)
+            {
+                continue;
+            }
+            nearby.push((d, i));
+        }
+        nearby.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut count = 0;
+        for (_, i) in nearby {
+            let Some(goal) = self.landing_3d_where(i, at.with_y(floor), 1.8, |_| true) else {
+                continue;
+            };
+            if !self.go_3d(i, goal, activity, 9.) {
+                continue;
+            }
+            self.unrest.looks.retain(|g| g.who != i);
+            self.unrest.searches.retain(|s| s.who != i);
+            self.unrest.searches.push(Search {
+                who: i,
+                epoch: self.people[i].epoch,
+                at,
+                noise,
+                start: self.time(),
+                spotted: None,
+            });
+            count += 1;
+            // A single glass shouldn't empty a crowded ballroom.
+            if count == 3 {
+                break;
+            }
+        }
+        count > 0
+    }
+
+    fn step_searches(&mut self, now: f32) {
+        if self.unrest.searches.is_empty() {
+            return;
+        }
+        let mut searches = std::mem::take(&mut self.unrest.searches);
+        let mut confirmed = false;
+        searches.retain_mut(|s| {
+            let i = s.who;
+            let a = &self.people[i];
+            if a.epoch != s.epoch {
+                return false;
+            }
+            if self.mood.fire || self.hunted() || !self.free_watcher(i) || now >= s.start + 9. {
+                self.people[i].direct(Vec::new(), "Looking around", now);
+                return false;
+            }
+            if s.noise == Noise::Vault && now > s.start + TURN {
+                // The eyes follow the vault, not the thief. A loud step can
+                // give away someone behind the watcher, never through cover.
+                let gap = self.camera.p - a.pos;
+                let notices = s.spotted.is_some()
+                    || gap.length() < 1.25
+                    || heading(a.yaw).dot(gap.normalize_or_zero()) > 0.36
+                    || self.hears_step(i);
+                if notices && self.sight_of_player(i) {
+                    if let Some(start) = s.spotted {
+                        confirmed |= now >= start + 0.85;
+                    } else {
+                        s.spotted = Some(now);
+                        self.suspicious(i);
+                    }
+                } else {
+                    s.spotted = None;
+                }
+            }
+            true
+        });
+        self.unrest.searches = searches;
+        if confirmed && !self.sandbox {
+            self.blood(HUNT - self.r.tension);
+        }
+    }
+
+    fn crouch_amount(&self) -> f32 {
+        ((1.63 - self.stance.eye()) / 0.58).clamp(0., 1.)
+    }
+
+    fn hears_step(&self, i: usize) -> bool {
+        let Some(step) = self.body.tread else {
+            return false;
+        };
+        let range = (4.5 * step.weight) * (1. - 0.65 * self.crouch_amount());
+        let ear = self.people[i].sight_point(1.56);
+        let foot = xz(self.camera.p, self.feet + 0.1);
+        let d = ear.distance(foot);
+        d < range && d < range * self.sound_transmission(ear, foot, None, false)
+    }
+
     pub(crate) fn sight_of_player(&self, i: usize) -> bool {
         let a = &self.people[i];
         let from = xz(a.pos, a.floor + 1.52 - 0.46 * a.seated);
-        let to = xz(self.camera.p, self.camera.eye);
-        let range = if self.mood.dark { 4.8 } else { 11. };
+        // A sliver of forehead over the rail is enough to peek, but the
+        // watcher needs to see the face. Use the actual eased stance.
+        let low = self.crouch_amount();
+        let to = xz(self.camera.p, self.camera.eye - 0.18 * low);
+        let range = (if self.mood.dark { 4.8 } else { 11. }) * (1. - 0.45 * low);
         from.distance_squared(to) < range * range
             && self.nav.line(from, to)
             && self.world.clear_ray(from, to)
             && self.fleet.clear_ray(from, to, None)
     }
-    fn available(&self, i: usize) -> bool {
+    fn free_watcher(&self, i: usize) -> bool {
         let a = &self.people[i];
         let now = self.time();
         self.alive(i)
@@ -232,6 +495,10 @@ impl Game {
             && !self.threat_outranks_hunt(i)
             && !self.director.owns(i)
             && !self.set.working(i)
+    }
+    fn available(&self, i: usize) -> bool {
+        self.free_watcher(i)
+            && !self.unrest.searches.iter().any(|s| s.who == i)
             && self.sight_of_player(i)
     }
     fn enlist_witnesses(&mut self, now: f32) {
@@ -391,6 +658,7 @@ impl Game {
 
     pub(super) fn watch(&mut self) {
         let now = self.time();
+        self.step_searches(now);
         // Stasis releases the boundary slot immediately. Any number of
         // guests can thaw together and finish retracting their hands.
         for (i, p) in self.people.iter_mut().enumerate() {
@@ -491,7 +759,8 @@ impl Game {
 
     pub(crate) fn turn_crowd(&mut self) {
         let count = if self.r.tension >= 100 { 7 } else { 3 };
-        if !self.unrest.searching {
+        let starting = !self.unrest.searching;
+        if starting {
             self.unrest.searching = true;
             self.hold("The crowd has turned.");
             self.sighting = self.camera.p;
@@ -551,8 +820,28 @@ impl Game {
         let ready = now + warn * (self.mood.time_scale as f32).max(1.);
         let vacant = slots[..count].iter().filter(|&&taken| !taken).count();
         self.unrest.rally = (all.len() < vacant && rally.is_finite()).then_some(rally);
+        // Gunfire already has a report and a timed startle. Don't stack a
+        // second warning on top or hold back guests who have recovered.
+        let spotting = starting
+            && self
+                .equipment
+                .report
+                .releases()
+                .next_back()
+                .is_none_or(|(_, age, _)| age >= TURN);
+        let mut warned = self.unrest.searches.iter().any(|s| s.spotted.is_some());
         for ((_, i), slot) in all.into_iter().zip((0..count).filter(|&s| !slots[s])) {
+            let pause = spotting && self.sight_of_player(i) && !self.threat_outranks_hunt(i);
+            if pause && !warned {
+                self.suspicious(i);
+                warned = true;
+            }
             self.people[i].hunter = Some(Hunter {
+                next: if pause {
+                    now + TURN * (self.mood.time_scale as f32).max(1.)
+                } else {
+                    now
+                },
                 ready,
                 slot,
                 ..Default::default()
@@ -590,6 +879,15 @@ impl Game {
             self.blood(-2);
             self.record("Subconscious", "Pursuers lost sight of you.");
             self.say("The crowd has lost you.", 3.);
+        } else if self.body.tread.is_some()
+            && (NAMES.len()..CAST).any(|i| {
+                self.people[i].hunter.is_some() && !self.people[i].frozen() && self.hears_step(i)
+            })
+        {
+            // A footfall gives away a search location, never refreshes the
+            // five-second sight clock or authorizes a strike through cover.
+            self.sighting = self.camera.p;
+            self.unrest.sighting_floor = self.nav.route_position(self.camera.p, self.feet).y;
         }
     }
     pub(crate) fn stand_down(&mut self) {
@@ -823,10 +1121,12 @@ impl Game {
                 ((t - 0.30) / 0.18).min(1.)
             };
         } else {
+            // The warning delays pursuit, never an evasive step out of a burst.
             if let Some(q) = flank {
                 if at.distance(q) < 0.22 {
                     self.people[i].route.clear();
                 } else if now >= h.next
+                    || self.people[i].route.is_empty()
                     || self.people[i]
                         .route
                         .first()
@@ -851,5 +1151,233 @@ impl Game {
                 .map_or(0., |start| 1. - smooth((now - start - 0.035) / 0.25));
         }
         self.people[i].hunter = Some(h);
+    }
+}
+
+#[cfg(test)]
+mod heist_tests {
+    use super::*;
+    use crate::{data::bearing, navigation::Solid};
+    use glam::vec2;
+
+    fn aisle() -> Game {
+        let mut g = Game::new(613998).unwrap();
+        g.start();
+        g.automatic = false;
+        g.set.present.fill(false);
+        g.set.present[8] = true;
+        g.camera.p = vec2(0., 5.6);
+        g.camera.yaw = 0.;
+        g.camera.pitch = 0.;
+        g.cut_camera();
+        g.people[8].pos = vec2(0., -2.);
+        g.people[8].next = 30.;
+        g
+    }
+
+    fn ticks(g: &mut Game, n: usize) {
+        for _ in 0..n {
+            g.tick();
+        }
+    }
+
+    #[test]
+    fn crouch_loses_a_midrange_watcher_and_ducks_below_cover() {
+        let mut g = aisle();
+        assert!(g.sight_of_player(8));
+        g.input.crouch = true;
+        ticks(&mut g, 20);
+        assert!(!g.sight_of_player(8));
+        g.people[8].pos = vec2(0., 2.);
+        assert!(g.sight_of_player(8));
+        g.hotel.solids.push(Solid::base(0., 5., 2., 1.06, 0.12));
+        g.replan();
+        assert!(!g.sight_of_player(8));
+        g.input.crouch = false;
+        ticks(&mut g, 22);
+        assert!(g.sight_of_player(8));
+    }
+
+    #[test]
+    fn a_throw_turns_a_watcher_then_draws_them_to_the_first_contact() {
+        let mut g = aisle();
+        g.people[8].pos = vec2(2.5, 2.);
+        g.camera.pitch = -0.36;
+        g.cut_camera();
+        g.rule("holdHere('Pearl',[oval('glass#2266BB',[0,.12,0],[.24,.24,.24])],{mass:.55,collider:'sphere'})",0).unwrap();
+        ticks(&mut g, 20);
+        let cursor = g.world.impact_serial();
+        let start = g.people[8].pos;
+        assert!(g.throw_carried());
+        g.tick();
+        assert!(g.people[8].route.is_empty());
+        for _ in 0..90 {
+            g.tick();
+            if g.world.impact_serial() != cursor {
+                break;
+            }
+        }
+        let hit = g.world.impacts_since(cursor).next().unwrap();
+        let p = &g.people[8];
+        assert!(p.activity.contains("clatter"), "{}", p.activity);
+        assert!(p.route.first().unwrap().distance(hit.pos.xz()) < 1.7);
+        ticks(&mut g, 18);
+        assert!(g.people[8].pos.distance(start) < 0.04);
+        assert!(g.people[8].look_at.distance(hit.pos) < 0.1);
+        ticks(&mut g, 180);
+        assert!(g.people[8].pos.distance(hit.pos.xz()) < start.distance(hit.pos.xz()) - 0.5);
+        ticks(&mut g, 375);
+        assert!(!g.people[8].activity.contains("clatter"));
+    }
+
+    #[test]
+    fn a_stock_hotel_gift_draws_attention_only_when_thrown() {
+        for throw in [false, true] {
+            let mut g = aisle();
+            g.people[8].pos = vec2(2.5, 2.);
+            g.rule("create('gift',0,4.2)", 0).unwrap();
+            ticks(&mut g, 60);
+            let target = g
+                .world
+                .bodies
+                .iter()
+                .find(|b| !b.persistent && b.prop.asset == "gift")
+                .unwrap()
+                .center();
+            let delta = target - xz(g.camera.p, g.camera.eye);
+            g.camera.pitch = (delta.y / delta.length()).asin();
+            g.camera.yaw = bearing(-delta.xz());
+            g.cut_camera();
+            assert!(g.toggle_grip() && g.carrying());
+            g.camera.pitch = -0.35;
+            g.cut_camera();
+            ticks(&mut g, 45);
+            if throw {
+                assert!(g.throw_carried());
+            } else {
+                assert!(g.toggle_grip());
+            }
+            ticks(&mut g, 85);
+            assert_eq!(!g.unrest.searches.is_empty(), throw);
+        }
+    }
+
+    #[test]
+    fn only_a_standing_stride_reaches_the_watcher() {
+        for crouch in [false, true] {
+            let mut g = aisle();
+            g.people[8].pos = vec2(2.4, 4.3);
+            g.input.crouch = crouch;
+            ticks(&mut g, 22);
+            g.input.forward = 1.;
+            let mut heard = false;
+            let mut stepped = false;
+            for _ in 0..58 {
+                g.tick();
+                stepped |= g.body.tread.is_some();
+                heard |= g.hears_step(8);
+            }
+            assert!(stepped);
+            assert_eq!(heard, !crouch);
+        }
+    }
+
+    #[test]
+    fn breaking_sight_during_the_vault_warning_cancels_escalation() {
+        let mut g = aisle();
+        g.people[8].pos = vec2(0., 1.);
+        g.people[8].yaw = 0.;
+        assert!(g.distract_watchers(xz(vec2(0., 5.), 1.2), 0., Noise::Vault));
+        ticks(&mut g, 47);
+        assert!(g.unrest.looks(8, g.time()) && !g.hunted());
+        g.camera.p = vec2(0., -14.);
+        ticks(&mut g, 65);
+        assert!(!g.hunted() && !g.unrest.looks(8, g.time()));
+        g.camera.p = vec2(0., 5.6);
+        ticks(&mut g, 65);
+        assert!(g.hunted());
+    }
+
+    #[test]
+    fn pursuit_opens_with_a_visible_and_audible_pause() {
+        let mut g = aisle();
+        let at = g.people[8].pos;
+        let before = g.sound_serial();
+        g.blood(HUNT);
+        ticks(&mut g, 24);
+        assert!(g.people[8].pos.distance(at) < 0.04);
+        assert!(g.people[8].attention > 0.7);
+        assert!(
+            g.sounds_since(before)
+                .any(|e| e.kind == SoundKind::Bell && e.pitch < 1.)
+        );
+        ticks(&mut g, 60);
+        assert!(g.people[8].pos.distance(at) > 0.3);
+    }
+
+    #[test]
+    fn loft_breach_draws_projections_and_waking_releases_the_kick_cue() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        crate::proof::face_guest(&mut g, 7).unwrap();
+        g.enter_dream().unwrap();
+        let world = g.set.memory.unwrap();
+        let lead = &world.layout.as_ref().unwrap().leads[0];
+        g.camera.p = lead.at + Vec2::Y * 1.1;
+        g.camera.yaw = 0.;
+        g.camera.pitch = -0.38;
+        let first = g.sound_serial();
+        g.spot_vault();
+        g.spot_vault();
+        assert_eq!(g.sounds_since(first).count(), 1);
+        assert!(!g.opened.contains(lead.id));
+        assert!(g.use_fixture() && g.opened.contains(lead.id));
+        let panel = world.panel().unwrap();
+        let floor = g.safe_floor();
+        let at = g.vault_approach().unwrap();
+        g.feet = floor;
+        g.camera.eye = floor + 1.63;
+        g.camera.p = at;
+        g.camera.yaw = bearing(at - panel);
+        g.camera.pitch = -0.3;
+        let before = g.sound_serial();
+        g.spot_vault();
+        g.spot_vault();
+        assert_eq!(
+            g.sounds_since(before)
+                .filter(|e| e.kind == SoundKind::Bell)
+                .count(),
+            1
+        );
+        assert!(!g.safe_discovered);
+        let from = at + Vec2::Y * 1.6;
+        assert!(g.nav.floor_clear(from, floor));
+        g.people[8].pos = from;
+        g.people[8].floor = floor;
+        let before = g.sound_serial();
+        assert!(g.use_fixture() && g.safe_opened);
+        assert!(g.pressure_hint().is_some_and(|s| s.contains("vault")));
+        let flux = &g.construction.flux;
+        assert!(flux.optics(g.ui_tick() + 14, false).state[0] > 0.9);
+        assert_eq!(flux.optics(g.ui_tick() + 120, false).state[0], 0.);
+        assert!(
+            g.sounds_since(before)
+                .any(|e| e.kind == SoundKind::Metal && e.pitch < 0.8)
+        );
+        assert!(
+            g.sounds_since(before)
+                .any(|e| e.kind == SoundKind::Bell && e.pitch < 1.)
+        );
+        assert!(g.people[8].activity.contains("vault"));
+        assert!(g.people[8].route.first().unwrap().distance(world.mark()) < 2.);
+        assert_eq!(g.people[8].intent.goal_floor, floor);
+        ticks(&mut g, 16);
+        assert!(g.people[8].look_at.xz().distance(world.mark()) < 0.1);
+        g.camera.p = world.mark() + Vec2::Y * 1.45;
+        g.camera.yaw = 0.;
+        assert!(g.use_fixture() && g.remembered());
+        g.wake().unwrap();
+        assert!(!g.remembered() && !g.safe_opened);
+        assert!(!g.people[8].activity.contains("vault"));
     }
 }

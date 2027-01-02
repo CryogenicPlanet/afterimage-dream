@@ -14,7 +14,7 @@ use dream_layers::{Depth, Fixture, Place, Resident, Room, SceneStyle};
 use glam::{Vec2, Vec3, vec3};
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{LazyLock, OnceLock},
 };
 
@@ -336,6 +336,8 @@ pub struct Dives {
     /// The player remembers keepsakes across thresholds. Conversations and
     /// incidental room notes live in that world's own journal.
     findings: Vec<String>,
+    // A lead can catch the light before it is read. Never count a glance as evidence.
+    spotted: BTreeSet<(usize, &'static str)>,
 }
 fn personal_seconds(tier: crate::mastery::Sedative) -> i32 {
     PERSONAL_SECONDS + tier.seconds() - crate::mastery::Sedative::Light.seconds()
@@ -605,6 +607,35 @@ impl Game {
     pub fn remembered(&self) -> bool {
         self.set.memory.is_some() && self.opened.contains(self.memory_key())
     }
+    /// Read the live or suspended vault for the Kick cue and its notebook
+    /// entry. Suspended rooms have no active depth, so never call remembered
+    /// on their empty dive stacks.
+    pub(crate) fn vault_status(&self, owner: usize) -> Option<&'static str> {
+        let active = self.set.memory.is_some_and(|w| w.owner == owner);
+        let room = if active {
+            self
+        } else {
+            self.dives.asleep.get(&owner)?
+        };
+        Some(if active && self.remembered() {
+            "Memory taken"
+        } else if !active && room.opened.iter().any(|key| key.starts_with("memory/")) {
+            if room.r.outcome != 0 {
+                "Kicked out"
+            } else if self.dives.path.contains(&owner) {
+                "Memory taken"
+            } else {
+                "Extracted"
+            }
+        } else if room.safe_opened {
+            "Open"
+        } else if room.safe_discovered {
+            "Uncovered"
+        } else {
+            "Entered"
+        })
+    }
+
     pub fn vault_approach(&self) -> Option<Vec2> {
         self.set.memory.map(World::vault_approach)
     }
@@ -626,6 +657,9 @@ impl Game {
         self.set.memory = Some(World::for_run(self.dream.seed, world.owner, state));
         if !self.safe_discovered {
             self.safe_discovered = true;
+            if !self.safe_opened {
+                self.glint(world.mark_3d() + Vec3::Y * 1.36);
+            }
             self.record("Vault", reason);
             self.say(reason, 4.);
         }
@@ -652,10 +686,46 @@ impl Game {
         })
     }
 
+    pub(crate) fn seam_in_view(&self) -> bool {
+        let Some(world) = self.set.memory else {
+            return false;
+        };
+        let Some(panel) = world.panel() else {
+            return false;
+        };
+        let floor = world.place_floor("seam");
+        let delta = panel - self.camera.p;
+        if self.safe_opened
+            || self.mode != Mode::Play
+            || self.excursion.is_some()
+            || (self.feet - floor).abs() > 0.75
+            || delta.length_squared() > 3.2_f32.powi(2)
+            || delta
+                .normalize_or_zero()
+                .dot(-crate::data::heading(self.camera.yaw))
+                < 0.8
+            || self.camera.pitch.abs() > 0.86
+            || self.vault_passage_open(world)
+        {
+            return false;
+        }
+        let eye = xz(self.camera.p, self.camera.eye);
+        let edge = xz(panel + Vec2::Y * 0.2, floor + 1.32);
+        self.nav.line(eye, edge)
+            && self.world.clear_ray(eye, edge)
+            && self.fleet.clear_ray(eye, edge, None)
+    }
+
+    fn glint(&mut self, at: Vec3) {
+        self.story_sound(crate::sound::SoundKind::Bell, at, 7., 0.28, 1.45);
+    }
+
     pub(crate) fn spot_vault(&mut self) {
-        if let Some(world) = self.set.memory
-            && !self.safe_discovered
-            && self.mode == Mode::Play
+        let Some(world) = self.set.memory else { return };
+        if self.mode != Mode::Play || self.excursion.is_some() {
+            return;
+        }
+        if !self.safe_discovered
             && self.sees_vault(world, 4.2)
             && (world.mark() - self.camera.p)
                 .normalize_or_zero()
@@ -663,6 +733,23 @@ impl Game {
                 > 0.62
         {
             self.reveal_vault("A brass dial catches the light. The safe is still locked.");
+            return;
+        }
+        let Some(plan) = &world.layout else { return };
+        if !self.dives.spotted.contains(&(world.owner, "seam")) && self.seam_in_view() {
+            self.dives.spotted.insert((world.owner, "seam"));
+            self.glint(xz(world.panel().unwrap(), self.safe_floor() + 1.2));
+        } else if plan.leads.iter().any(|l| {
+            l.at.distance_squared(self.camera.p) < 2.65 * 2.65
+                && !self.opened.contains(l.id)
+                && !self.dives.spotted.contains(&(world.owner, l.id))
+        }) && let Some((id, _)) = self.fixture()
+            && let Some(lead) = plan.leads.iter().find(|l| l.id == id)
+            && !self.opened.contains(id)
+            && self.dives.spotted.insert((world.owner, id))
+        {
+            self.glint(xz(lead.at, lead.floor + 1.2));
+            self.say("A lead to the hidden vault.", 2.);
         }
     }
 

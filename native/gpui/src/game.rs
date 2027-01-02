@@ -1136,6 +1136,7 @@ impl Game {
         self.safe_opened = true;
         self.reveal_vault("The vault is open. Recover the keepsake.");
         let line = if in_memory {
+            self.rush_vault(xz(pos, floor + 1.25), floor);
             "The subconscious safe breaks open — the memory inside is exposed."
         } else {
             "The darkroom strongbox breaks open — the receipt inside is exposed."
@@ -1151,7 +1152,7 @@ impl Game {
                 slot: None,
                 range: 14.,
                 volume: 0.9,
-                pitch: 0.88,
+                pitch: if in_memory { 0.6 } else { 0.88 },
             },
             facts,
         );
@@ -1170,7 +1171,9 @@ impl Game {
                 &line,
             );
             let at = xz(self.camera.p, self.camera.eye);
-            let (kind, pitch) = if matches!(key, "observed" | "confidence" | "memory" | "idea") {
+            let (kind, pitch) = if key.starts_with("memory/")
+                || matches!(key, "observed" | "confidence" | "memory" | "idea")
+            {
                 (crate::sound::SoundKind::Bell, 1.16)
             } else {
                 (crate::sound::SoundKind::Click, 1.06)
@@ -1369,7 +1372,12 @@ impl Game {
                 return;
             }
             let observing = self.unrest.looks(i, now) && !self.rapt(i);
-            if !observing && !self.party.is_waiter(i) && !self.party.is_seated_or_claiming(i) {
+            let search = self.unrest.investigation(i, self.people[i].epoch, now);
+            if search.is_none()
+                && !observing
+                && !self.party.is_waiter(i)
+                && !self.party.is_seated_or_claiming(i)
+            {
                 self.choose(i);
             }
             if self.party.is_chair_seated(i) {
@@ -1431,6 +1439,7 @@ impl Game {
             let walking = !self.people[i].route.is_empty()
                 && !chat
                 && !snagged
+                && !search.is_some_and(|(_, paused)| paused)
                 && (!observing || self.unrest.intercepted(i));
             let resting = if !walking
                 && !snagged
@@ -1497,6 +1506,8 @@ impl Game {
                 self.people[i].turn(yaw, 12.);
             } else if chat || watching || telling {
                 self.people[i].turn(bearing(self.camera.p - before), 10.);
+            } else if let Some((at, _)) = search {
+                self.people[i].turn(bearing(at.xz() - before), 9.);
             } else if self.people[i].solo {
                 self.people[i].yaw += DT * 0.7;
             } else if let Some((target, _)) = resting {
@@ -1513,7 +1524,8 @@ impl Game {
             } else {
                 self.pass_guest(i, before, carry, destination, &mut facing)
             };
-            let aware = danger.is_none()
+            let aware = search.is_none()
+                && danger.is_none()
                 && !paired
                 && !chat
                 && !watching
@@ -1543,6 +1555,8 @@ impl Game {
                 Some(xz(before + heading(self.people[i].yaw + 0.38) * 0.45, 0.12))
             } else if !walking && (chat || telling || watching) {
                 Some(xz(self.camera.p, self.camera.eye))
+            } else if let Some((at, _)) = search {
+                Some(at)
             } else if regard.is_some() {
                 regard
             } else if let Some(job_gaze) = self.people[i].errand.and_then(|job| job.gaze) {
@@ -1744,6 +1758,7 @@ impl Game {
             self.evacuate(false);
         }
         self.step_hands();
+        self.hear_throw();
         self.feel_objects();
         self.barge();
         self.step_dragons();
