@@ -1,21 +1,21 @@
 {
   "programs": {
     "evening": {
-      "seconds": 300,
+      "seconds": 720,
       "cues": [
-        {"at": 60, "id": "toast"},
-        {"at": 120, "id": "portrait"},
-        {"at": 180, "id": "dance"},
-        {"at": 240, "id": "departure"}
+        {"at": 144, "id": "toast"},
+        {"at": 288, "id": "portrait"},
+        {"at": 432, "id": "dance"},
+        {"at": 576, "id": "departure"}
       ]
     },
     "album": {
-      "seconds": 270,
+      "seconds": 720,
       "cues": [
-        {"at": 35, "id": "portrait", "place": "garden"},
-        {"at": 100, "id": "dance"},
-        {"at": 156, "id": "toast"},
-        {"at": 213, "id": "departure"}
+        {"at": 94, "id": "portrait", "place": "garden"},
+        {"at": 267, "id": "dance"},
+        {"at": 416, "id": "toast"},
+        {"at": 568, "id": "departure"}
       ]
     }
   },

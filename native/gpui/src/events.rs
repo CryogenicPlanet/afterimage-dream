@@ -998,11 +998,11 @@ mod story_tests {
 
     #[test]
     fn scenes_announce_their_room_sound_cues_balcony_and_opportunity() {
-        // Mission 2 ("album") stages the group photograph in the garden at 35s (call at 15s).
+        // Mission 2 ("album") calls the group photograph in the garden.
         let mut g = Game::new(1737325).unwrap();
         g.start();
         g.automatic = false;
-        g.advance(16.);
+        g.advance(f64::from(g.dream.program().cues[0].call_at() + 1.));
         assert_eq!(
             g.director.current.as_ref().map(|r| r.phase),
             Some(Phase::Assembling)
@@ -1030,7 +1030,7 @@ mod story_tests {
         g.start();
         g.automatic = false;
         let before = g.sound_serial();
-        g.advance(44.);
+        g.advance(f64::from(g.dream.program().cues[0].call_at() + 1.));
         assert!(
             g.speech.contains("toast"),
             "toast call should notify player: {}",

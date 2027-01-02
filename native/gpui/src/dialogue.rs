@@ -4,6 +4,7 @@
 use crate::{
     data::NAMES,
     game::{Channel, Game},
+    mind::{RevealStage, Trigger},
 };
 use std::collections::VecDeque;
 
@@ -17,6 +18,8 @@ pub struct Exchange {
 #[derive(Default)]
 pub struct Dialogue {
     pub history: VecDeque<Exchange>,
+    pub(crate) check: Option<crate::interaction::CheckSecret>,
+    pub(crate) clearing_until: f32,
     // Evicting an idle provider must not make a character forget a
     // conversation or expose somebody else's conversation to them.
     recall: [VecDeque<(String, String)>; COUNT + 1],
@@ -227,12 +230,51 @@ impl Game {
     }
 
     pub fn listen(&mut self, who: Channel, request: &str, reply: &str) {
+        if who == Channel::Guest(self.dream.witness)
+            && self.frame.is_none()
+            && self.set.memory.is_none()
+            && !request.is_empty()
+            && !self.opened.contains("witness")
+        {
+            let detail = reply.to_lowercase();
+            let corroborated = match self.dream.index {
+                0 => {
+                    detail.contains("garage") && (detail.contains("case") || detail.contains("bag"))
+                }
+                1 => {
+                    detail.contains("print")
+                        && (detail.contains("strongbox") || detail.contains("302"))
+                }
+                _ => {
+                    detail.contains("garage") && (detail.contains("mic") || detail.contains("tape"))
+                }
+            };
+            if corroborated {
+                self.evidence(
+                    "witness",
+                    format!("Witness · {}  /  {}", who.name(), brief(reply, 240)),
+                );
+            }
+        }
         self.dialogue
             .remember(who, request, reply, self.time() as u32);
         self.record(who.name(), reply);
     }
-    pub fn introduced(&self, i: usize) -> bool {
-        !self.dialogue.recall[i].is_empty()
+    // Filter every candidate equally, so the filter itself cannot act as
+    // an oracle. Include split letters, case changes and punctuation.
+    pub(crate) fn blocks_disclosure(&self, i: usize, text: &str) -> bool {
+        if self.frame.is_some() || self.sandbox || self.mind.cast[i].stage == RevealStage::Cracked {
+            return false;
+        }
+        let letters: String = text
+            .chars()
+            .filter(char::is_ascii_alphabetic)
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        NAMES[2..=5]
+            .iter()
+            .chain(&crate::data::JOBS[2..=5])
+            .any(|s| letters.contains(&s.replace(' ', "").to_ascii_lowercase()))
     }
 
     pub fn confidence(&self, i: usize) -> Option<&'static crate::data::Confidence> {
@@ -261,15 +303,219 @@ impl Game {
                 && self.nav.line(xz(a, 1.54), xz(p.pos, 1.54))
         })
     }
-    pub fn confidence_ready(&self, i: usize) -> bool {
-        self.confidence(i).is_some()
-            && self.introduced(i)
-            && self.can_talk(i)
-            && !self.overheard(i)
-            && !self.mood.fire
-            && !self.hunted()
-            && self.people[i].anxiety < 60
-            && !self.director.owns(i)
+    pub(crate) fn subject(&self) -> Option<usize> {
+        if self.frame.is_some() || self.sandbox {
+            return None;
+        }
+        self.set.memory.map(|w| w.owner).or_else(|| {
+            self.dream
+                .mission()
+                .confidence
+                .as_ref()
+                .map(|c| crate::data::role(&c.role))
+        })
+    }
+
+    pub(crate) fn defends(&self, i: usize) -> bool {
+        self.subject() == Some(i)
+    }
+
+    pub(crate) fn fragment(&self) -> String {
+        self.dream.fill(match self.dream.index {
+            0 => "The second tag begins with “{initial}”. I shouldn’t have said that.",
+            1 => "The signature on the receipt ends in “{last}”. Leave it there.",
+            _ => "There’s an initial on the tape. “{initial}”. That’s all.",
+        })
+    }
+
+    pub(crate) fn confession(&self) -> String {
+        let mission = self.dream.mission();
+        self.dream.fill(if self.set.memory.is_some() {
+            &mission.secret
+        } else {
+            &mission.confidence.as_ref().unwrap().line
+        })
+    }
+
+    pub(crate) fn resolve_pressure(&mut self, i: usize, before: RevealStage) {
+        let after = self.mind.cast[i].stage;
+        if before == after {
+            return;
+        }
+        let (key, line) = match after {
+            RevealStage::Guarded => return,
+            RevealStage::Rattled => return self.begin_secret_check(),
+            RevealStage::Slip => ("slip", self.fragment()),
+            RevealStage::Cracked => {
+                self.dialogue.check = None;
+                ("confidence", self.confession())
+            }
+        };
+        let note = format!("{}  /  “{line}”", NAMES[i]);
+        self.mind.testimony.push(note.clone());
+        self.evidence(key, note);
+    }
+
+    pub(crate) fn discovered(&self, tag: &str) -> bool {
+        self.opened.contains(tag) || (tag != "tell" && self.mind.discovered.contains(tag))
+    }
+
+    // Only keys recorded by a successful inspection, observed event or
+    // conversation count. Neither a guessed name nor a model claim is proof.
+    fn confrontation(&self, words: &[&str]) -> Option<&'static str> {
+        let has = |s: &str| words.contains(&s);
+        if has("witness")
+            || self.discovered("witness")
+                && words
+                    .iter()
+                    .any(|w| w.eq_ignore_ascii_case(NAMES[self.dream.witness]))
+        {
+            return self.discovered("witness").then_some("witness");
+        }
+        if has("opportunity") || has("saw") && (has("dance") || has("toast")) {
+            return self.discovered("observed").then_some("opportunity");
+        }
+        if has("memory") || has("dream") || has("keepsake") || has("fragment") || has("pair") {
+            for (key, tag, number) in [
+                ("memory/3", "memory_3", "3"),
+                ("memory/2", "memory_2", "2"),
+                ("memory/1", "memory_1", "1"),
+            ] {
+                if self.discovered(key)
+                    && (has(number) || !words.iter().any(|s| matches!(*s, "1" | "2" | "3")))
+                {
+                    return Some(tag);
+                }
+            }
+            return None;
+        }
+        if has("flinched")
+            || words
+                .windows(2)
+                .any(|p| matches!(p, ["your" | "the", "tell"]))
+        {
+            return self.discovered("tell").then_some("tell");
+        }
+        let room = self
+            .dream
+            .mission()
+            .clues
+            .keys()
+            .find(|key| has(key.as_str()))
+            .map(String::as_str)
+            .or_else(|| self.check_target(words))?;
+        self.discovered(room).then_some(room)
+    }
+
+    /// Called once when a guest actually takes a turn. The returned line is
+    /// the local performance and also the fallback if a live voice drops.
+    pub(crate) fn challenge(&mut self, i: usize, text: &str) -> Option<String> {
+        if self.frame.is_some() || self.sandbox || self.mood.fire || !self.can_talk(i) {
+            return None;
+        }
+        let lower = text.to_lowercase().replace('’', "'");
+        if let Some(seed) = &self.mind.cast[i].seed
+            && lower.contains(&seed.thesis.to_lowercase().replace('’', "'"))
+        {
+            let scene = self.scene_id();
+            let m = &mut self.mind.cast[i];
+            m.reinforce_seed(30, Trigger::Echo(scene));
+            return Some(if m.is_adopted() {
+                format!("I’ve made up my mind. {}", m.seed.as_ref().unwrap().thesis)
+            } else {
+                "Why does that feel like something I was about to say?".into()
+            });
+        }
+        if !self.defends(i) {
+            return None;
+        }
+        let words: Vec<_> = lower
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let has = |s: &str| words.contains(&s);
+        if has("don't")
+            || has("never")
+            || has("not")
+            || has("inspect")
+            || has("investigate")
+            || crate::guest::escort(text)
+            || [
+                "talk in private",
+                "go to",
+                "walk to",
+                "meet me",
+                "visit ",
+                "come to",
+                "check the ",
+            ]
+            .iter()
+            .any(|cmd| lower.contains(cmd))
+        {
+            return None;
+        }
+        let evidence = self.confrontation(&words);
+        let topic = self
+            .dream
+            .mission()
+            .confidence
+            .as_ref()
+            .is_some_and(|c| c.topics.iter().any(|t| has(t.as_str())));
+        let pressing = topic
+            || (has("who") && !matches!(words.as_slice(), ["who", "are", "you"]))
+            || [
+                "confess", "lying", "admit", "proof", "evidence", "truth", "liar", "secret",
+                "guilty", "garage", "suites", "kitchen", "garden", "witness",
+            ]
+            .iter()
+            .any(|s| has(s));
+        if evidence.is_none() && !pressing {
+            return None;
+        }
+        let before = self.mind.cast[i].stage;
+        if self.people[i].anxiety >= 60 && evidence.is_none() && before != RevealStage::Cracked {
+            return Some("Please give me some space. I’m going to find a friend.".into());
+        }
+        if let Some(tag) = evidence {
+            self.mind.cast[i].confront(tag);
+            self.resolve_pressure(i, before);
+        } else if before != RevealStage::Cracked {
+            self.assess(i, 2);
+            self.raise_alarm(13, 1, "An accusation without evidence.");
+        }
+        Some(match self.mind.cast[i].stage {
+            RevealStage::Guarded if self.set.memory.is_some() => {
+                "You’re a visitor here. What makes you think I owe you that memory?".into()
+            }
+            RevealStage::Guarded => match self.dream.index {
+                0 => "You’ve mistaken a wedding for a getaway. Who put that in your head?".into(),
+                1 => "You’re asking about a family photograph. What gives you the right?".into(),
+                _ => "A microphone squeals and suddenly everyone’s a suspect?".into(),
+            },
+            RevealStage::Rattled => match evidence {
+                Some("witness") => "They told you that? They promised me… I need a minute.".into(),
+                Some("garden") => {
+                    "You picked that up outside? Give it back before anyone sees.".into()
+                }
+                Some("memory_1" | "memory_2") => {
+                    "I’ve never told anyone about that. How far in did you go?".into()
+                }
+                Some("opportunity") => {
+                    "You were watching us? I thought everyone was looking at the stage.".into()
+                }
+                Some("tell") => "I was only checking that… Never mind what I was checking.".into(),
+                Some("toast") => "Turn that microphone off. I can still hear it.".into(),
+                Some("kitchen") => {
+                    "You went through the service book? That order was cancelled.".into()
+                }
+                Some("suites") => "You had no business up there. Did anyone see you?".into(),
+                Some("garage") => "How did you get through? I locked… Excuse me.".into(),
+                _ => "Wait here. There’s something I need to check.".into(),
+            },
+            RevealStage::Slip if before != RevealStage::Slip => self.fragment(),
+            RevealStage::Slip => "I’ve already said too much. You’ll need more than that.".into(),
+            RevealStage::Cracked => self.confession(),
+        })
     }
     pub fn sighted(&self, i: usize, j: usize) -> bool {
         self.alive(i) && self.alive(j) && i != j && self.sees(i, self.people[j].pos, 0.)
@@ -377,6 +623,226 @@ impl Game {
 mod tests {
     use super::*;
     use crate::data::NAMES;
+
+    #[test]
+    fn privacy_and_guesses_are_not_leverage() {
+        for seed in 1737324..1737327 {
+            let mut g = Game::new(seed).unwrap();
+            g.start();
+            g.people[0].pos = glam::vec2(0., 13.);
+            g.camera.p = g.people[0].pos + glam::vec2(0., 1.);
+            for p in &mut g.people[1..] {
+                p.pos = glam::Vec2::ZERO;
+            }
+            g.listen(Channel::Guest(0), "hello", "Evening.");
+            let line = g.local_reply(0, &g.dream.mission().confidence.as_ref().unwrap().request);
+            assert!(!line.contains(NAMES[g.dream.answer]), "{line}");
+            assert!(!g.opened.contains("confidence"));
+            assert!(g.r.tension > 0 && g.people[0].anxiety > 0);
+            assert!(!g.decide(0, "confide", "player", "Whisper", true));
+        }
+    }
+
+    #[test]
+    fn empty_accusations_bring_the_projections_down_on_you() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        crate::proof::face_guest(&mut g, 0).unwrap();
+        for _ in 0..6 {
+            g.local_reply(0, "Who are you leaving with?");
+        }
+        assert_eq!(g.mind.cast[0].guard, 80);
+        assert!(g.mind.cast[0].leverage.is_empty());
+        assert!(g.r.tension >= crate::vigilance::HUNT);
+        for _ in 0..60 {
+            g.tick();
+        }
+        assert!(g.hunted());
+    }
+
+    #[test]
+    fn only_discovered_contradictions_unlock_the_spoken_answer() {
+        for seed in 1737324..1737327 {
+            let mut g = Game::new(seed).unwrap();
+            g.start();
+            crate::proof::face_guest(&mut g, 0).unwrap();
+            let mira = Channel::Guest(0);
+            let name = NAMES[g.dream.answer];
+            let secret = g.confession();
+            let question = "Explain what I found in the kitchen.";
+            assert!(!g.local_reply(0, question).contains(name));
+            assert!(g.unused_leverage(0).is_empty());
+            assert_eq!(g.mind.cast[0].stage, RevealStage::Guarded);
+            assert!(!g.decide(0, "slip", "player", "", true));
+            // A real clue, even one bearing the full name, may not be
+            // copied from the player's notebook into somebody else's prompt.
+            g.notes.push(secret.clone());
+            assert!(!g.persona(mira).contains(&secret));
+            assert!(g.inspect("kitchen"));
+            assert_eq!(g.unused_leverage(0), ["kitchen"]);
+            for _ in 0..2 {
+                assert!(!g.local_reply(0, question).contains(name));
+                assert!(!g.prompt_for(mira, question, false).contains(&secret));
+                assert_eq!(g.mind.cast[0].stage, RevealStage::Rattled);
+                assert!(!g.decide(0, "concede", "player", "", true));
+            }
+            assert!(g.unused_leverage(0).is_empty());
+            assert!(g.inspect("garden"));
+            let slip = g.local_reply(0, "That clue in the garden?");
+            assert_eq!(g.mind.cast[0].stage, RevealStage::Slip);
+            assert!(!slip.contains(name));
+            assert!(g.opened.contains("slip"));
+            assert!(g.notes.last().unwrap().contains(&slip));
+            let prompt = g.prompt_for(mira, "well?", false);
+            assert!(prompt.contains(&slip) && !prompt.contains(&secret));
+            assert!(g.decide(0, "slip", "player", "", true));
+            assert!(!g.decide(0, "confide", "player", "", true));
+            g.rule("w.dark=true", 0).unwrap();
+            assert_eq!(g.mind.cast[0].stage, RevealStage::Cracked);
+            assert!(g.opened.contains("confidence"));
+            assert!(g.prompt_for(mira, "well?", false).contains(&secret));
+            assert!(g.local_reply(0, "Who was it?").contains(name));
+        }
+    }
+
+    #[test]
+    fn isolation_requires_the_architects_order_to_actually_separate_the_subject() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        assert!(g.overheard(0));
+        g.rule("gather('Mira','kitchen')", 0).unwrap();
+        assert_eq!(g.mind.cast[0].stage, RevealStage::Guarded);
+        for _ in 0..60 * 18 {
+            g.tick();
+            if g.dialogue.check.is_some() {
+                break;
+            }
+        }
+        assert!(!g.overheard(0));
+        assert_eq!(g.mind.cast[0].stage, RevealStage::Rattled);
+        assert!(g.dialogue.check.is_some());
+    }
+
+    #[test]
+    fn only_heard_testimony_counts_as_witness_leverage() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        crate::proof::face_guest(&mut g, 0).unwrap();
+        g.local_reply(0, "Omar told me about the bags.");
+        assert_eq!(g.mind.cast[0].guard, 80);
+        let w = g.dream.witness;
+        g.listen(Channel::Guest(w), "Hi", "Good evening.");
+        assert!(!g.opened.contains("witness"));
+        let line = g.local_reply(w, "Which bags?");
+        g.listen(Channel::Guest(w), "Which bags?", &line);
+        assert!(g.opened.contains("witness"));
+        g.local_reply(0, "Omar told me about the bags.");
+        assert_eq!(g.mind.cast[0].leverage, ["witness"]);
+    }
+
+    #[test]
+    fn a_shock_sends_the_subject_to_check_the_hiding_place() {
+        for rule in [
+            "w.dark=true",
+            "storm()",
+            "fold({seconds:2})",
+            "carve(0,1,1.15)",
+            "ignite(1,2)",
+        ] {
+            let mut g = Game::new(1737324).unwrap();
+            g.start();
+            let start = g.people[0].pos;
+            g.rule(rule, 0).unwrap();
+            assert_eq!(g.mind.cast[0].stage, RevealStage::Rattled, "{rule}");
+            assert_eq!(g.mind.cast[0].guard, 80);
+            assert!(g.dialogue.check.is_some());
+            if g.mood.fire {
+                assert!(g.people[0].activity.contains("Escaping"));
+                g.rule("extinguish()", 0).unwrap();
+            }
+            for _ in 0..720 {
+                g.tick();
+                if g.people[0].pos.y > start.y + 0.35 {
+                    break;
+                }
+            }
+            assert!(
+                g.people[0].pos.y > start.y + 0.35,
+                "{rule}: {:?}, {}",
+                g.people[0].pos,
+                g.people[0].activity
+            );
+            assert!(!g.opened.contains("confidence"));
+        }
+    }
+
+    #[test]
+    fn tailing_a_rattled_subject_yields_a_real_fragment() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        crate::proof::face_guest(&mut g, 0).unwrap();
+        assert!(g.inspect("kitchen"));
+        g.local_reply(0, "The kitchen ledger contradicts that.");
+        g.camera.p = glam::vec2(5., 0.);
+        for _ in 0..480 {
+            g.tick();
+        }
+        assert!(!g.opened.contains("tell"));
+        crate::proof::face_guest(&mut g, 0).unwrap();
+        g.tick();
+        assert!(
+            g.opened.contains("tell") && g.opened.contains("slip"),
+            "{:?}",
+            g.people[0].pos
+        );
+        assert_eq!(g.mind.cast[0].stage, RevealStage::Slip);
+        assert!(!g.opened.contains("confidence"));
+    }
+
+    #[test]
+    fn a_deep_seed_survives_waking_and_belongs_only_to_its_host() {
+        use crate::{bridge::Company, data::Resources, proof::face_guest};
+        let mut g = Game::new(1737324).unwrap();
+        g.dives.loadout = crate::mastery::Loadout::staged(2);
+        g.start();
+        let mut company = Company::new(&Resources::locate().unwrap(), true);
+        assert!(g.inspect("kitchen"));
+        for i in [0, 2] {
+            face_guest(&mut g, i).unwrap();
+            g.enter_memory().unwrap();
+        }
+        let host = Channel::Guest(2);
+        face_guest(&mut g, 2).unwrap();
+        company.ask(&mut g, host, "I saw the kitchen ledger.", false);
+        assert_eq!(g.mind.cast[2].stage, RevealStage::Rattled);
+        assert!(g.dialogue.check.is_some());
+        assert_eq!(g.people[2].notice.glance, g.safe_position());
+        company.ask(
+            &mut g,
+            Channel::Architect,
+            "Plant seed: I should stay",
+            false,
+        );
+        assert!(!g.mind.cast[2].is_adopted());
+        assert!(
+            !g.prompt_for(Channel::Guest(0), "Hello", false)
+                .contains("I should stay")
+        );
+        company.ask(&mut g, host, "I should stay", false);
+        assert_eq!(g.mind.cast[2].seed.as_ref().unwrap().conviction, 50);
+        g.rule("w.dark=true", 0).unwrap();
+        assert!(g.mind.cast[2].is_adopted());
+        for _ in 0..2 {
+            g.leave_memory(false).unwrap();
+        }
+        assert!(!g.mind.cast[0].is_adopted());
+        assert!(g.mind.cast[2].is_adopted());
+        assert!(
+            g.prompt_for(host, "Well?", false)
+                .contains("your own decision")
+        );
+        assert!(g.dialogue.check.is_none());
+    }
 
     #[test]
     fn clue_ledger_classifies_pair_partial_breach_and_direct_evidence() {

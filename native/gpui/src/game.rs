@@ -302,6 +302,7 @@ pub struct Game {
     pub started: bool,
     pub notes: Vec<String>,
     pub dialogue: crate::dialogue::Dialogue,
+    pub mind: crate::mind::Mind,
     pub opened: BTreeSet<String>,
     /// True once the layer's subconscious safe or darkroom strongbox has been
     /// cracked open using a dream power (Architect edit, blast, tool, or physics bend).
@@ -473,6 +474,7 @@ impl Game {
             lift: 0.,
             notes: vec![],
             dialogue: Default::default(),
+            mind: Default::default(),
             opened: BTreeSet::new(),
             safe_opened: false,
             safe_discovered: false,
@@ -1281,6 +1283,7 @@ impl Game {
     fn move_people(&mut self) {
         self.track_player();
         self.schedule(DT);
+        self.tick_secret_check();
         self.watch();
         self.give_way();
         let show = self.director.pose();

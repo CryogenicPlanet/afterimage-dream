@@ -295,6 +295,15 @@ impl Game {
     // Transfer the live window and journal, never ownership of the
     // outgoing physics, edit queue, input state, or conversation waits.
     pub(crate) fn transfer(&mut self, incoming: &mut Box<Game>, returning: bool) {
+        // Beliefs and discovered evidence follow the visitor, while a tell
+        // in progress belongs to the suspended scene's own dialogue.
+        self.mind.discovered.extend(self.opened.iter().cloned());
+        incoming.mind = std::mem::take(&mut self.mind);
+        for line in &incoming.mind.testimony {
+            if !incoming.notes.contains(line) {
+                incoming.notes.push(line.clone());
+            }
+        }
         incoming.journal = self.journal.take();
         if let Some(j) = &mut incoming.journal {
             j.enter_scene(incoming.set.memory.map(|w| w.owner));

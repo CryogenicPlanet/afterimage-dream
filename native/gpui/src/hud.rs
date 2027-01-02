@@ -341,6 +341,55 @@ fn notes(g: &Game, selection: Option<usize>, view: [f32; 2]) -> Div {
                 ))
             })
     };
+    if let Some(i) = g.subject() {
+        let mind = &g.mind.cast[i];
+        rows = rows.child(small(if mind.leverage.is_empty() {
+            format!(
+                "{} · Bring up a place you searched or a witness you heard. Watch where they go.",
+                NAMES[i]
+            )
+        } else {
+            format!(
+                "{} · {} · Leverage used · {}",
+                NAMES[i],
+                mind.stage.stance(),
+                mind.leverage.join(", ").replace('_', " ")
+            )
+        }));
+        let fresh = g.unused_leverage(i);
+        if !fresh.is_empty() && mind.stage != crate::mind::RevealStage::Cracked {
+            rows = rows.child(
+                small(format!(
+                    "Leverage gathered · {}",
+                    fresh.join(", ").replace('_', " ")
+                ))
+                .text_color(rgb(CREAM)),
+            );
+        }
+        if g.set.memory.is_some() && mind.seed.is_none() {
+            rows = rows.child(small("Tab · “Plant seed: I should stay.” Echo the thought and stir the room. Only deep ideas take root."));
+        }
+        for (name, mind) in NAMES.iter().zip(&g.mind.cast) {
+            if let Some(seed) = &mind.seed {
+                let state = if mind.is_adopted() {
+                    "their own idea"
+                } else if seed.layer_depth < 2 {
+                    "too shallow"
+                } else if seed.conviction >= 50 {
+                    "taking root"
+                } else {
+                    "a passing thought"
+                };
+                rows = rows.child(small(format!(
+                    "{name} · Planted in layer {} at {:02}:{:02} · {state} · “{}”",
+                    seed.layer_depth,
+                    seed.planted_at as u32 / 60,
+                    seed.planted_at as u32 % 60,
+                    seed.thesis
+                )));
+            }
+        }
+    }
     if let Some(world) = g.set.memory {
         for note in g.notes.iter().rev() {
             rows = rows.child(small(note).text_color(rgb(CREAM)));
@@ -1082,11 +1131,21 @@ pub(crate) fn overlay(
             div()
                 .debug_selector(|| "composer".into())
                 .w(px((width - 64.).min(680.)))
-                .child(caption(if editing {
-                    "Tell the Architect".into()
-                } else {
-                    format!("Talk to {}", who.name())
-                }))
+                .child(caption(
+                    if let Channel::Guest(i) = who
+                        && g.defends(i)
+                    {
+                        format!(
+                            "Talk to {}  ·  {}",
+                            who.name(),
+                            g.mind.cast[i].stage.stance()
+                        )
+                    } else if editing {
+                        "Tell the Architect".into()
+                    } else {
+                        format!("Talk to {}", who.name())
+                    },
+                ))
                 .when(active, |p| p.child(architect::orders(g, &work, height)))
                 .when(!previous.is_empty() && !(editing && receipt), |p| {
                     p.child(

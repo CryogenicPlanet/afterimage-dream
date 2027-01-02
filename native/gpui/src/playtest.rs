@@ -269,7 +269,7 @@ mod tests {
             c.ask(&mut g, Channel::Architect, "Open the balcony", false);
             walk_to(&mut g, vec2(8., -12.9))?;
             for _ in 0..28 * 60 {
-                if g.confidence_ready(0) {
+                if g.can_talk(0) && !g.overheard(0) {
                     break;
                 }
                 g.tick();
@@ -287,11 +287,21 @@ mod tests {
                 g.time()
             );
             ensure!(
-                g.confidence_ready(0),
+                g.can_talk(0) && !g.overheard(0),
                 "Could not get a private moment away from the ballroom"
             );
             face_actor(&mut g, 0)?;
             c.ask(&mut g, who, question, false);
+            assert!(!g.opened.contains("confidence"));
+            for site in ["garden", "kitchen", "garage"] {
+                assert!(g.inspect(site));
+                c.ask(
+                    &mut g,
+                    who,
+                    &format!("Explain what I found in the {site}."),
+                    false,
+                );
+            }
             ensure!(
                 g.opened.contains("confidence"),
                 "Did not confide: {}",

@@ -59,15 +59,17 @@ fn role_tools(role: &str, ability: &str) -> ToolSpec {
     let mut can_confide = false;
     let mut can_photograph = false;
     let mut can_inspect = false;
+    let mut defend = false;
     for flag in ability.split(',') {
         match flag {
             "confide" => can_confide = true,
             "photograph" => can_photograph = true,
             "inspect" => can_inspect = true,
+            "defend" => defend = true,
             _ => {}
         }
     }
-    tool_spec(role, can_confide, can_photograph, can_inspect)
+    tool_spec(role, can_confide, can_photograph, can_inspect, defend)
 }
 
 fn tool_spec(
@@ -75,6 +77,7 @@ fn tool_spec(
     allow_confession: bool,
     allow_picture: bool,
     allow_inspection: bool,
+    defend: bool,
 ) -> ToolSpec {
     if role == "guest" {
         let mut actions = vec!["visit", "follow", "stay", "dance", "avoid", "invite"];
@@ -83,6 +86,10 @@ fn tool_spec(
              To accompany the speaker, use follow with target player, even if \
              they gave a name or destination. Visit goes ahead alone.",
         );
+        if defend {
+            actions.extend(["check_secret", "slip", "concede"]);
+            description.push_str(" Use check_secret (here) to check what you hid, slip (player) for one fragment or concede (player) after your defenses break. Only your current stance authorizes these actions.");
+        }
         if allow_inspection {
             actions.push("inspect");
             description.push_str(
@@ -272,7 +279,8 @@ fn validate_and_build(
             return fail("Use a place or person, and one short activity");
         }
         let recipient = match action {
-            "confide" => Some("player"),
+            "confide" | "slip" | "concede" => Some("player"),
+            "check_secret" => Some("here"),
             "photograph" => Some("camera"),
             _ => None,
         };
@@ -708,13 +716,15 @@ pub(super) fn spawn(
     };
     let mut flags = Vec::new();
     if let Channel::Guest(i) = who {
-        if game.can_confide(i) {
+        if game.defends(i) {
+            flags.push("defend");
+        } else if game.can_confide(i) {
             flags.push("confide");
         }
         if game.can_photograph(i) {
             flags.push("photograph");
         }
-        if game.sites().next().is_some() {
+        if !game.defends(i) && game.sites().next().is_some() {
             flags.push("inspect");
         }
     }
@@ -1086,7 +1096,7 @@ mod tests {
         can_photograph: bool,
         accepted: bool,
     ) -> Option<Value> {
-        let spec = tool_spec(role, can_confide, can_photograph, false);
+        let spec = tool_spec(role, can_confide, can_photograph, false, false);
         let response = json!({ "ok": true, "result": "walk started" });
         let mut emitted = None;
         let mut recv_calls = 0usize;
@@ -1157,6 +1167,25 @@ mod tests {
             false,
             false,
         );
+    }
+
+    #[test]
+    fn only_defenders_can_request_a_reveal() {
+        for (action, target) in [
+            ("check_secret", "here"),
+            ("slip", "player"),
+            ("concede", "player"),
+        ] {
+            let args =
+                json!({"action":action,"target":target,"activity":"Looks away","suspicion":0});
+            for ability in ["defend", "inspect", "confide", ""] {
+                let spec = role_tools("guest", ability);
+                assert_eq!(
+                    validate_and_build("guest", &spec, "act", &args).is_ok(),
+                    ability == "defend"
+                );
+            }
+        }
     }
 
     #[test]

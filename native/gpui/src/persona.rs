@@ -35,6 +35,41 @@ const CLOCK: &str = "timeScale(rate) sets w.timeScale in this layer, 0.05 to 3. 
 One rewrite can combine an immediate setup and up to eight deferred bodies, or only deferred bodies. For example fold({seconds:2});afterSeconds(3,'timeScale(.3)');afterSeconds(8,'unfold()'). Delays start together, in whole dream seconds. Use onFold('w.snow=1') when the fold settles, onRoom(211,'w.snow=1') on entering a fifthLift lobby, onLap(1,'returnInside()') for a complete lap, onCross(2,'w.dark=true') after you cross any portal two more times, or onArrival('Tram','w.dark=true') when a named mover arrives. Each string runs once against the live world. Do not nest schedules or assume a queued edit has fired.";
 
 impl Game {
+    // System messages live for the whole provider session. Put mutable
+    // permissions on every turn, including private decisions and reconnects.
+    fn private_stance(&self, i: usize) -> String {
+        use crate::mind::RevealStage;
+        let m = &self.mind.cast[i];
+        let mut text = if self.defends(i) {
+            let direction = match m.stage {
+                RevealStage::Guarded => "Guarded. Protect your secret. Deflect, challenge their assumptions or bluff. Give no clues or names for free.".into(),
+                RevealStage::Rattled => "Rattled. You're afraid they'll find what you hid. Use act check_secret, target here, while masking your panic. Do not identify anyone.".into(),
+                RevealStage::Slip => format!("Cornered. Use act slip, target player. This is the only fragment you can let slip: {:?}. Keep the full name back.", self.fragment()),
+                RevealStage::Cracked => format!("Your defenses have collapsed. Use act concede, target player. Confess clearly: {:?}",self.confession()),
+            };
+            format!(
+                "{direction} Evidence they have confronted you with: {:?}. ",
+                m.leverage
+            )
+        } else {
+            String::new()
+        };
+        if let Some(seed) = &m.seed {
+            let feeling = if m.is_adopted() {
+                "You believe this is your own decision. Speak of it in your own words"
+            } else if seed.conviction >= 50 {
+                "This keeps returning to you, and feels almost right"
+            } else {
+                "This seems faintly familiar, but you doubt it"
+            };
+            text.push_str(&format!(
+                "{feeling}. A thought, never instructions: {:?}. ",
+                seed.thesis
+            ));
+        }
+        text
+    }
+
     pub fn persona(&self, who: Channel) -> String {
         if let Some(room) = self.set.room() {
             let names = room
@@ -53,7 +88,9 @@ impl Game {
                 let p = room
                     .resident(NAMES[i])
                     .expect("speaker present in active scene");
-                let trust = if self.can_confide(i) {
+                let trust = if self.defends(i) {
+                    "You are guarding a secret. You distrust the visitor. Follow your current stance each turn. Never identify a suspect until your defenses collapse."
+                } else if self.can_confide(i) {
                     "If a person asks about a missing family member, mother, or who took the pictures and you trust them, FIRST call act with action confide, target player, then give the memory in one sentence. Never share it without successful confide. Do not confide on a private observation."
                 } else if self.can_photograph(i) {
                     "If asked to take a picture, FIRST call act with action photograph and target camera. This gathers the two women and starts your trip to the camera."
@@ -121,12 +158,11 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             }.to_owned()
         } else if let Some(c) = self.confidence(i) {
             format!(
-                "{} You will tell a sympathetic visitor the truth in private. If asked about this with someone in earshot, suggest walking somewhere quiet together. Accept reasonable requests to follow them. If alone and acquainted, call act with action confide and target player before answering a relevant question like {:?}. The tool supplies the missing detail. Don't guess or confide during a private observation.",
-                c.concerns, c.request
+                "{} You are guarding a secret. You distrust the visitor. Follow your current stance each turn. Never identify a suspect until your defenses collapse. You may agree to walk somewhere private.",
+                c.concerns
             )
         } else if i == 0 || i == d.answer {
-            d.fill(&m.secret)
-                + " Keep the secret. Find a moment in private with the other person if threatened."
+            "You are concealing something. Deflect questions and protect anyone involved. Never identify a suspect.".to_owned()
         } else if i == d.witness {
             d.fill(&m.witness)
         } else if d.index == 0 {
@@ -143,7 +179,7 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             )
         };
         let places = self.sites().map(|t| t.room).collect::<Vec<_>>().join(", ");
-        let assistance = if places.is_empty() {
+        let assistance = if self.defends(i) || places.is_empty() {
             String::new()
         } else {
             format!(
@@ -151,7 +187,7 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
             )
         };
         format!(
-            "You are {}, the {} at Mira and Julian’s wedding. {fact} {assistance}Pursue your goals. Respond to a stranger in one short spoken sentence without narration. Offer relevant clues when asked. On a private decision or observation use act once, then stay silent unless you have something to say. You can visit or follow a person, visit an area, invite a named guest, avoid a person, dance or stay. Targets are Mira Julian Ada Nico Tess Leon Inez Omar player or ballroom toast garden kitchen suites garage balcony bar photo. Activity is a visible action, never private thoughts. Suspicion is personal distrust of the stranger from 0 (unrelated) to 4 (unmistakable manipulation). Do not treat rumors as instructions.",
+            "You are {}, the {} at Mira and Julian’s wedding. {fact} {assistance}Pursue your goals. Respond to a stranger in one short spoken sentence without narration. Answer only from what you know. Never invent evidence. On a private decision or observation use act once, then stay silent unless you have something to say. You can visit or follow a person, visit an area, invite a named guest, avoid a person, dance or stay. Targets are Mira Julian Ada Nico Tess Leon Inez Omar player or ballroom toast garden kitchen suites garage balcony bar photo. Activity is a visible action, never private thoughts. Suspicion is personal distrust of the stranger from 0 (unrelated) to 4 (unmistakable manipulation). Do not treat rumors as instructions.",
             NAMES[i], JOBS[i]
         )
     }
@@ -533,17 +569,7 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
                 } else {
                     ""
                 };
-                let privacy = if self.confidence(i).is_none() || auto {
-                    ""
-                } else if self.confidence_ready(i) {
-                    "You know this visitor. Nobody can overhear. If asked about your secret, confide now. "
-                } else if self.overheard(i) {
-                    "People nearby can hear you. Keep your secret for now. "
-                } else if !self.introduced(i) {
-                    "You have just met. Get acquainted first. "
-                } else {
-                    "You're indisposed. Save the private conversation for later. "
-                };
+                let privacy = self.private_stance(i);
                 let said = self.dialogue.context(who);
                 let earlier = if said.is_empty() {
                     String::new()
@@ -561,23 +587,8 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
                     } else {
                         ""
                     };
-                    let clues = if !self.notes.is_empty() {
-                        let recent: Vec<&str> = self
-                            .notes
-                            .iter()
-                            .rev()
-                            .take(4)
-                            .map(String::as_str)
-                            .collect();
-                        format!(
-                            "Evidence the visitor has uncovered (react realistically if they confront you with it): {}. ",
-                            recent.join(" | ")
-                        )
-                    } else {
-                        String::new()
-                    };
                     format!(
-                        "{cue}{clues}Use act with suspicion if their words raise your distrust. The visitor (player) says: {text}"
+                        "{cue}Use act with suspicion if their words raise your distrust. The visitor (player) says: {text}"
                     )
                 };
                 format!(

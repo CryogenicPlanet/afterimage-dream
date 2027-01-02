@@ -1799,7 +1799,7 @@ mod tests {
         for seed in seeds {
             let mut g = Game::new(seed).unwrap();
             g.start();
-            let total_secs = if g.dream.index == 1 { 265 } else { 295 };
+            let total_secs = g.dream.program().seconds - 5;
             let expected: Vec<String> = g.director.pending.iter().map(|c| c.id.clone()).collect();
             let mut went_live: Vec<String> = Vec::new();
             let mut prev_pos: [Vec2; CAST] = std::array::from_fn(|i| g.people[i].pos);

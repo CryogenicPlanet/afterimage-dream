@@ -15,6 +15,32 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+impl Game {
+    /// Show only observed leads the player can still raise with this guest.
+    pub(crate) fn unused_leverage(&self, i: usize) -> Vec<&str> {
+        let rooms = self
+            .dream
+            .mission()
+            .clues
+            .keys()
+            .map(|s| (s.as_str(), s.as_str()));
+        rooms
+            .chain([
+                ("witness", "witness"),
+                ("observed", "opportunity"),
+                ("tell", "tell"),
+                ("memory/1", "memory_1"),
+                ("memory/2", "memory_2"),
+                ("memory/3", "memory_3"),
+            ])
+            .filter(|(key, tag)| {
+                self.discovered(key) && !self.mind.cast[i].leverage.iter().any(|v| v == tag)
+            })
+            .map(|(_, tag)| tag)
+            .collect()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Platform {
     Macos,
@@ -659,7 +685,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut g = Game::new(613998).unwrap();
         g.start();
-        for _ in 0..124 * 60 {
+        for _ in 0..(g.dream.program().at("portrait") as usize + 4) * 60 {
             g.tick();
         }
         let j = Journal::create(dir.path(), &g, None).unwrap();
@@ -686,7 +712,7 @@ mod tests {
         let waiting = log.iter().find(|v| v["queued"] == json!([1])).unwrap();
         assert_eq!(waiting["tornHem"], false);
         let torn = log.iter().find(|v| v["tornHem"] == true).unwrap();
-        assert!(torn["t"].as_f64().unwrap() >= 142.);
+        assert!(torn["t"].as_f64().unwrap() >= f64::from(g.dream.program().at("portrait")) + 22.);
         assert_eq!(torn["queued"], json!([]));
     }
 

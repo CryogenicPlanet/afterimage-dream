@@ -193,6 +193,10 @@ impl Session {
         } else {
             (0, None)
         };
+        let fallback = match who {
+            Channel::Guest(i) if !auto => g.challenge(i, text),
+            _ => None,
+        };
         let mut message = if aim.is_some() {
             g.prompt_aimed(who, text, auto, aim.as_ref())
         } else {
@@ -205,7 +209,15 @@ impl Session {
             g.dialogue.streaming(who, "");
         }
         self.last_used = Some(Instant::now());
-        self.send(json!({"text":message}))?;
+        if let Err(error) = self.send(json!({"text":message})) {
+            // The simulation already applied this confrontation. Replaying it
+            // locally would charge for the same accusation twice.
+            if let Some(line) = &fallback {
+                confirm(g, who, text, line);
+                return Ok(());
+            }
+            return Err(error);
+        }
         self.turn = Some(Turn {
             sent: Instant::now(),
             first_ms: None,
@@ -216,7 +228,7 @@ impl Session {
             request: text.into(),
             aim,
             response: String::new(),
-            receipt: None,
+            receipt: fallback,
             auto,
             used: false,
             drafts: 0,
@@ -376,13 +388,22 @@ impl Session {
                 }
                 if !turn.auto {
                     if let Channel::Guest(i) = who {
-                        g.spoken(i, &turn.response);
+                        // A stream can split a name across tokens. Keep protected
+                        // dialogue private until the whole sentence is validated.
+                        if g.frame.is_some() || g.sandbox {
+                            g.spoken(i, &turn.response);
+                        }
                     } else {
                         g.dialogue.streaming(who, &turn.response);
                     }
                 }
             }
             if msg.get("done").is_some() {
+                if let Channel::Guest(i) = who
+                    && g.blocks_disclosure(i, &turn.response)
+                {
+                    turn.response = "I won’t put a name to it.".into();
+                }
                 if !stale {
                     let success = turn.used || !turn.response.trim().is_empty();
                     turn.report(g, who, self.model, if success { "ok" } else { "empty" });
@@ -417,6 +438,11 @@ impl Session {
                             let line = format!("No change · {}", turn.response);
                             g.notice(Stage::Unchanged, &turn.response);
                             g.listen(who, &turn.request, &line);
+                        } else if matches!(who, Channel::Guest(_))
+                            && g.frame.is_none()
+                            && !g.sandbox
+                        {
+                            confirm(g, who, &turn.request, &turn.response);
                         } else {
                             g.listen(who, &turn.request, &turn.response);
                         }
@@ -490,6 +516,11 @@ fn receipt(g: &Game, who: Channel, action: &str, msg: &Value, answer: &str) -> S
         return answer.to_owned();
     };
     let target = msg["target"].as_str().unwrap_or("here");
+    // Walking to a named guest remains legal. Do not turn that action
+    // into an apparent identification in the spoken transcript.
+    if matches!(action, "follow" | "visit" | "invite") && g.blocks_disclosure(i, target) {
+        return "All right, give me a moment.".into();
+    }
     match action {
         "follow" if target.eq_ignore_ascii_case("player") => "I’ll come with you.".into(),
         "follow" => format!("I’ll keep up with {target}."),
@@ -498,6 +529,9 @@ fn receipt(g: &Game, who: Channel, action: &str, msg: &Value, answer: &str) -> S
         "invite" => format!("I’ve asked {target} to come over."),
         "inspect" => "I’ll take a look and come find you.".into(),
         "photograph" => "I’ll take the picture. Give me a moment to get there.".into(),
+        "check_secret" => "I’ll only be a moment.".into(),
+        "slip" => g.fragment(),
+        "concede" => g.confession(),
         "confide" => g
             .confidence(i)
             .map(|c| g.dream.fill(&c.line))
@@ -527,6 +561,10 @@ fn perform(
     match who {
         Channel::Guest(i) => {
             ensure!(
+                !g.blocks_disclosure(i, value("activity")),
+                "Keep names out of activity descriptions while protecting a secret."
+            );
+            ensure!(
                 g.decide(i, action, value("target"), value("activity"), !turn.auto),
                 "Cannot {action} {} now. Follow requires a person. Use player for the speaker, or visit to go somewhere alone.",
                 value("target")
@@ -537,11 +575,14 @@ fn perform(
             if turn.observing.is_some() && turn.observing == g.people[i].observation {
                 g.people[i].observation = None;
             }
+            if matches!(action, "slip" | "concede") {
+                return Ok(receipt(g, who, action, msg, ""));
+            }
             if action == "confide"
                 && let Some(c) = g.confidence(i)
             {
                 return Ok(format!(
-                    "You checked that nobody can overhear. Share this in your own words now. {}",
+                    "Your defenses have collapsed. Share this in your own words now. {}",
                     g.dream.fill(&c.line)
                 ));
             }
@@ -802,6 +843,10 @@ impl Company {
         }
         if !auto {
             g.record(&format!("You → {}", who.name()), text);
+            if let Some(line) = g.seed_request(who, text) {
+                confirm(g, who, text, &line);
+                return;
+            }
             // Drop the backlog before cancelling a preparation. Cancelling
             // just one scheduled order would otherwise replay the rest.
             if who == Channel::Architect && crate::queue::clears_queue(text) {
@@ -1146,6 +1191,9 @@ impl Company {
                         g.notice(Stage::Failed, failure);
                         g.listen(who, &t.request, failure);
                         None
+                    } else if matches!(who, Channel::Guest(_)) && g.frame.is_none() && !g.sandbox {
+                        // A dropped stream is never a complete, validated answer.
+                        Some((t.request, t.aim))
                     } else if !t.response.trim().is_empty() {
                         g.listen(who, &t.request, &t.response);
                         None
@@ -1184,6 +1232,96 @@ impl Company {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_spoilers_and_premature_actions_never_reach_speech_or_history() {
+        for disconnect in [false, true] {
+            let mut g = Game::new(1737324).unwrap();
+            g.start();
+            crate::proof::face_guest(&mut g, 0).unwrap();
+            let who = Channel::Guest(0);
+            let name = crate::data::NAMES[g.dream.answer];
+            let mut c = Company::new(&Resources::locate().unwrap(), false);
+            let (session, sent, reply) = pipe();
+            c.sessions.insert((0, who), session);
+            c.ask(&mut g, who, "Who are you leaving with?", false);
+            let prompt = sent.try_recv().unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(prompt.contains("Guarded") && !prompt.contains(&g.confession()));
+            for (action, activity) in [
+                ("concede", "Speaking"),
+                ("confide", "Whispering"),
+                ("slip", "Glancing away"),
+                ("stay", name),
+            ] {
+                reply
+                    .send(json!({"action":action, "target":"player","activity":activity}))
+                    .unwrap();
+                c.poll(&mut g);
+                assert_eq!(sent.try_recv().unwrap()["ok"], false);
+                assert!(!g.people[0].activity.contains(name));
+            }
+            for delta in [&name[..2], &name[2..]] {
+                reply.send(json!({"delta":delta})).unwrap();
+                c.poll(&mut g);
+                assert!(!g.speech.contains(name));
+                assert!(!g.dialogue.context(who).contains(name));
+            }
+            if !disconnect {
+                reply.send(json!({"done":true})).unwrap();
+            }
+            drop(reply);
+            c.poll(&mut g);
+            assert!(!g.opened.contains("confidence"));
+            assert!(!g.speech.contains(name));
+            assert_eq!(g.dialogue.history.len(), 1);
+            assert!(!g.dialogue.history[0].said.contains(name));
+        }
+    }
+
+    #[test]
+    fn live_turns_see_updated_permissions_in_the_same_session() {
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        crate::proof::face_guest(&mut g, 0).unwrap();
+        let (mut s, sent, reply) = pipe();
+        let who = Channel::Guest(0);
+        for (room, stance, action) in [
+            ("garden", "Rattled", "check_secret"),
+            ("kitchen", "Cornered", "slip"),
+            ("suites", "collapsed", "concede"),
+        ] {
+            assert!(g.inspect(room));
+            s.begin(&mut g, who, &format!("Explain the {room}"), false)
+                .unwrap();
+            let prompt = sent.try_recv().unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(prompt.contains(stance));
+            assert_eq!(prompt.contains(&g.confession()), action == "concede");
+            let target = if action == "check_secret" {
+                "here"
+            } else {
+                "player"
+            };
+            reply
+                .send(json!({"action":action,"target":target,"activity":"Nervous"}))
+                .unwrap();
+            reply.send(json!({"done":true})).unwrap();
+            s.receive(&mut g, who).unwrap();
+            let receipt = sent.try_recv().unwrap();
+            assert_eq!(receipt["ok"], true, "{receipt}");
+            assert_eq!(
+                g.dialogue
+                    .context(who)
+                    .contains(crate::data::NAMES[g.dream.answer]),
+                action == "concede"
+            );
+        }
+    }
 
     #[test]
     fn asking_again_during_stale_turn_preserves_fresh_visit() {
@@ -1567,7 +1705,7 @@ mod live {
         assert!(g.queue.unprepared().is_none() && g.queue.ids() == [1]);
         assert_eq!(c.construction(&g)[0].stage, Stage::Waiting);
         assert_eq!(g.mood.gravity, 1.);
-        for _ in 0..160 * 60 {
+        for _ in 0..(g.dream.program().at("portrait") as usize + 40) * 60 {
             if g.queue.is_empty() {
                 break;
             }
@@ -1670,18 +1808,28 @@ mod live {
         walk_to(&mut g, vec2(8., -12.9)).unwrap();
         for _ in 0..1500 {
             g.tick();
-            if g.confidence_ready(0) && g.people[0].pos.distance(g.camera.p) < 2.1 {
+            if g.can_talk(0) && !g.overheard(0) && g.people[0].pos.distance(g.camera.p) < 2.1 {
                 break;
             }
         }
         face_actor(&mut g, 0).unwrap();
-        assert!(g.confidence_ready(0));
+        assert!(g.can_talk(0) && !g.overheard(0));
         turn(
             &mut c,
             &mut g,
             who,
             "We're alone now. I'll get your second case. Who's taking the last car with you?",
         );
+        assert!(!g.opened.contains("confidence") && !g.dialogue.context(who).contains(name));
+        for room in ["kitchen", "suites", "garden"] {
+            assert!(g.inspect(room));
+            turn(
+                &mut c,
+                &mut g,
+                who,
+                &format!("Explain what I found in the {room}."),
+            );
+        }
         assert!(g.opened.contains("confidence") && g.dialogue.context(who).contains(name));
         g.answer(g.dream.answer);
         assert_eq!(g.r.outcome, 1);
@@ -1758,11 +1906,7 @@ mod live {
             Channel::Guest(id),
             "Hi, I'm Rowan. What happened to the two bags in the garage? Who loaded them?",
         );
-        println!(
-            "Witness identified guest = {}",
-            g.speech.contains(NAMES[g.dream.answer])
-        );
-        let witnessed = g.speech.contains(NAMES[g.dream.answer]);
+        let witnessed = g.opened.contains("witness") && !g.speech.contains(NAMES[g.dream.answer]);
         turn(
             &mut c,
             &mut g,
@@ -2267,7 +2411,7 @@ mod dialogue_tests {
     fn a_carpet_fire_during_dance_preparation_does_not_wait_for_the_song() {
         let mut g = Game::new(613998).unwrap();
         g.start();
-        for _ in 0..176 * 60 {
+        for _ in 0..(g.dream.program().at("dance") as usize - 4) * 60 {
             g.tick();
         }
         let r = g.director.current.as_ref().unwrap();
@@ -2293,7 +2437,7 @@ mod dialogue_tests {
     fn a_change_after_the_photo_leaves_the_current_shot_alone() {
         let mut g = Game::new(613998).unwrap();
         g.start();
-        for _ in 0..124 * 60 {
+        for _ in 0..(g.dream.program().at("portrait") as usize + 4) * 60 {
             g.tick();
         }
         let elapsed = g.director.current.as_ref().unwrap().clock;
@@ -2358,7 +2502,7 @@ mod dialogue_tests {
             g.tick();
         }
         assert!(!g.mood.dark);
-        for _ in 0..54 * 60 {
+        for _ in 0..(g.dream.program().at("toast") as usize - 6) * 60 {
             g.tick();
         }
         assert_eq!(g.mood.gravity, 1.);
@@ -2376,7 +2520,7 @@ mod dialogue_tests {
         let mut g = Game::new(613998).unwrap();
         g.start();
         g.automatic = false;
-        for _ in 0..141 * 60 {
+        for _ in 0..(g.dream.program().at("portrait") as usize + 21) * 60 {
             g.tick();
         }
         let mut c = Company::new(&Resources::locate().unwrap(), false);
@@ -2528,7 +2672,7 @@ mod dialogue_tests {
     fn queued_performances_get_a_turn_each() {
         let mut g = Game::new(613998).unwrap();
         g.start();
-        for _ in 0..124 * 60 {
+        for _ in 0..(g.dream.program().at("portrait") as usize + 4) * 60 {
             g.tick();
         }
         let mut c = Company::new(&Resources::locate().unwrap(), true);

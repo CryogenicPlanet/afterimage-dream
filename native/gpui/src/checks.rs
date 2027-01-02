@@ -33,6 +33,11 @@ fn advance(g: &mut Game, seconds: f32) {
         g.tick();
     }
 }
+fn at_cue(g: &mut Game, id: &str, offset: f32) {
+    let remaining = g.dream.program().at(id) + offset - g.time();
+    assert!(remaining >= 0.);
+    advance(g, remaining);
+}
 fn edit(g: &mut Game, s: &str) {
     g.rule(s, 0)
         .unwrap_or_else(|e| panic!("{} at {}: {e}", s, g.time()));
@@ -687,7 +692,10 @@ fn intro_controls_clock_and_ending() {
 fn immediate_duet_directions_and_palms() {
     let mut g = scene(SEED);
     edit(&mut g, "postpone('toast',12)");
-    assert_eq!(g.director.pending[0].at, 72.);
+    assert_eq!(
+        g.director.pending[0].at,
+        g.dream.program().at("toast") + 12.
+    );
     edit(&mut g, "cancel('toast')");
     assert_eq!(g.director.pending[0].id, "portrait");
     g.quick_effect("Start the first dance!").unwrap().unwrap();
@@ -750,7 +758,7 @@ fn immediate_duet_directions_and_palms() {
 #[test]
 fn interrupted_reception_and_witnessed_key() {
     let mut g = scene(SEED);
-    advance(&mut g, 179.);
+    at_cue(&mut g, "dance", -1.);
     edit(&mut g, "ignite(1,2)");
     advance(&mut g, 2.);
     assert_eq!(phase(&g), Phase::Waiting);
@@ -806,7 +814,7 @@ fn interrupted_reception_and_witnessed_key() {
 #[test]
 fn damaged_film_waits_for_the_photographer_to_try_the_shutter() {
     let mut g = scene(613998);
-    advance(&mut g, 112.);
+    at_cue(&mut g, "portrait", -8.);
     let ada = role("photographer");
     let request = "make the camera film broken so when they try to take a photo it doesn't work";
     let observed = g.people[ada].observation.clone();
@@ -849,7 +857,7 @@ fn damaged_film_waits_for_the_photographer_to_try_the_shutter() {
     }
     assert!(g.queue.is_empty() && g.people[0].hem_since.is_none());
     assert!(g.director.current.is_none());
-    advance(&mut g, 39.);
+    at_cue(&mut g, "dance", 2.);
     assert!(g.director.live() && g.director.current.as_ref().unwrap().duet());
 }
 
@@ -862,7 +870,7 @@ fn repairing_the_film_saves_the_same_group_photo() {
     g.queue_request("after the photo, lights out", true)
         .unwrap()
         .unwrap();
-    advance(&mut g, 123.5);
+    at_cue(&mut g, "portrait", 3.5);
     assert!(g.status().contains("jam"));
     assert!(g.director.pose().camera_down > 0.9);
     assert!(!g.mood.dark && !g.queue.is_empty());
@@ -870,7 +878,7 @@ fn repairing_the_film_saves_the_same_group_photo() {
     advance(&mut g, 0.8);
     assert!(g.director.flash_until < 0. && g.director.pose().camera_down == 0.);
     advance(&mut g, 1.);
-    assert!(g.director.flash_until > 124.);
+    assert!(g.director.flash_until > g.dream.program().at("portrait") + 4.);
     advance(&mut g, 20.);
     assert!(g.mood.dark && g.queue.is_empty());
     assert!(g.quick_effect("don't break the camera").is_none());
@@ -944,8 +952,8 @@ fn group_photo_needs_light() {
     assert_eq!(phase(&g), Phase::Live);
     drop(g);
     let mut g = scene(SEED + 1);
-    advance(&mut g, 37.);
-    assert_eq!(g.r.deadline, 270 * 30);
+    at_cue(&mut g, "portrait", 2.);
+    assert_eq!(g.r.deadline, 720 * 30);
     assert_eq!(phase(&g), Phase::Live);
     assert_eq!(
         g.director.current.as_ref().unwrap().cue.location(),
@@ -2162,7 +2170,12 @@ fn before_inception_the_subject_stays_behind_the_lens() {
             g.quick_effect("group photo").unwrap().unwrap();
         }
         let mut live = false;
-        for _ in 0..(if staged { 18 } else { 37 }) * 60 {
+        for _ in 0..(if staged {
+            18
+        } else {
+            g.dream.program().at("portrait") as usize + 2
+        }) * 60
+        {
             g.tick();
             assert_ne!(g.people[0].gesture, Gesture::Pose);
             if g.director.live() {
@@ -2179,7 +2192,7 @@ fn before_inception_the_subject_stays_behind_the_lens() {
         assert!(g.director.summary().contains("behind the lens"));
     }
     let mut g = scene(1737325);
-    advance(&mut g, 37.);
+    at_cue(&mut g, "portrait", 2.);
     assert_eq!(g.people[0].gesture, Gesture::Pose);
 }
 
@@ -2965,7 +2978,7 @@ fn an_assembly_order_cannot_reserve_the_floor_or_fire_after_the_dance_begins() {
     g.queue_request("as they prepare to dance turn the air to frost", false)
         .unwrap()
         .unwrap();
-    advance(&mut g, 176.);
+    at_cue(&mut g, "dance", -4.);
     assert!(g.queue.contains(1) && phase(&g) == Phase::Assembling);
     advance(&mut g, 5.);
     assert!(!g.queue.contains(1) && g.director.live());
@@ -2984,7 +2997,7 @@ fn scheduled_assembly_tracks_the_actual_call_after_postponement() {
     let mut g = scene(613998);
     edit(&mut g, "onAssemble('dance','w.snow=1')");
     edit(&mut g, "postpone('dance',12)");
-    advance(&mut g, 165.);
+    at_cue(&mut g, "dance", -15.);
     assert_eq!(g.mood.snow, 0.);
     advance(&mut g, 15.);
     assert_eq!(phase(&g), Phase::Assembling);
@@ -3071,7 +3084,7 @@ fn held_delayed_and_cancelled_photos_do_not_fire_early() {
     let mut g = scene(613998);
     edit(&mut g, "after('portrait','hem(true)')");
     edit(&mut g, "onStart('portrait','w.gravity=.5')");
-    advance(&mut g, 121.);
+    at_cue(&mut g, "portrait", 1.);
     assert_eq!(g.mood.gravity, 0.5);
     let cast = [0, 1, 2].map(|i| g.people[i].pos);
     edit(&mut g, "w.dark=true");
@@ -3220,7 +3233,7 @@ fn validate_orders_before_mutating_the_world() {
     let mut g = scene(613998);
     for invalid in [
         "inSeconds(0,'w.dark=true')",
-        "inSeconds(300,'w.dark=true')",
+        "inSeconds(720,'w.dark=true')",
         "after('curtain','hem(true)')",
         "after('portrait','broken(')",
         "w.dark=true; after('portrait','broken(')",
@@ -3245,7 +3258,7 @@ fn validate_orders_before_mutating_the_world() {
 #[test]
 fn timed_cue_cannot_restart_a_photo_or_acquire_its_own_trigger() {
     let mut g = scene(613998);
-    advance(&mut g, 90.);
+    at_cue(&mut g, "portrait", -30.);
     g.queue_request("start the photo in 30 seconds", true)
         .unwrap()
         .unwrap();
@@ -3267,7 +3280,7 @@ fn timed_cue_cannot_restart_a_photo_or_acquire_its_own_trigger() {
 #[test]
 fn interrupted_photo_only_starts_once() {
     let mut g = scene(613998);
-    advance(&mut g, 122.);
+    at_cue(&mut g, "portrait", 2.);
     assert!(g.director.live());
     edit(&mut g, "w.dark=true");
     advance(&mut g, 1.);
@@ -3283,7 +3296,7 @@ fn interrupted_photo_only_starts_once() {
 #[test]
 fn a_busy_floor_does_not_own_an_independent_timer() {
     let mut g = scene(613998);
-    advance(&mut g, 62.);
+    at_cue(&mut g, "toast", 2.);
     g.queue_request("in 1 second start the first dance", true)
         .unwrap()
         .unwrap();
@@ -3357,7 +3370,7 @@ fn an_invited_dance_gets_time_to_finish_before_the_next_automatic_call() {
     g.queue_request("after the dance set gravity to 20%", true)
         .unwrap()
         .unwrap();
-    advance(&mut g, 130.);
+    at_cue(&mut g, "portrait", 10.);
     assert!((g.mood.gravity - 0.2).abs() < 0.001, "{}", g.speech);
     assert_eq!(g.director.current.as_ref().unwrap().cue.id, "portrait");
 }
@@ -3371,7 +3384,9 @@ fn queued_performances_take_priority_over_a_late_automatic_photo() {
     ] {
         g.queue_request(order, true).unwrap().unwrap();
     }
-    advance(&mut g, 130.);
+    // Bring the automatic call forward to coincide with the queued events.
+    g.director.pending[1].at = g.dream.program().at("toast") + 60.;
+    at_cue(&mut g, "toast", 70.);
     assert!(g.queue.is_empty());
     assert_eq!(g.director.current.as_ref().unwrap().cue.id, "departure");
     assert_eq!(g.director.pending.first().unwrap().id, "portrait");

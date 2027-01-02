@@ -6,6 +6,7 @@ use crate::{
     dynamics::Stand,
     game::{Follow, Game, spread},
     hotel::Hotel,
+    mind::{RevealStage, Trigger},
     navigation::{Routes, Solid},
     persona::Aim,
     stage::Camera,
@@ -14,6 +15,177 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use dream_layers::{Departure, Depth, Perception};
 use glam::{Vec2, Vec3Swizzles, vec2, vec3};
+
+/// A glance precedes a walk. A fire or an active performance may delay
+/// the walk, and a new direction from the player cancels it.
+pub(crate) struct CheckSecret {
+    after: f32,
+    until: f32,
+    direction: u32,
+    goal: Option<Vec2>,
+}
+
+impl Game {
+    fn secret_spot(&self) -> Option<Vec2> {
+        if self.set.memory.is_some() || self.dream.index == 1 {
+            return self.safe_position();
+        }
+        // With the partition intact the subject checks its ballroom face.
+        // Once opened, go all the way to the luggage.
+        if self.mood.cuts.is_empty() {
+            Some(vec2(0., 8.1))
+        } else {
+            self.sites()
+                .find(|t| t.room == "garage")
+                .map(|t| t.point.xz())
+        }
+    }
+
+    pub(crate) fn begin_secret_check(&mut self) {
+        let Some(i) = self.subject() else { return };
+        let Some(at) = self.secret_spot() else { return };
+        let now = self.time();
+        let a = &mut self.people[i];
+        a.notice.glance = Some(at);
+        a.notice.glance_until = now + 2.;
+        self.dialogue.check = Some(CheckSecret {
+            after: now + 0.75,
+            until: now + 48.,
+            direction: a.direction,
+            goal: None,
+        });
+    }
+
+    pub(crate) fn tick_secret_check(&mut self) {
+        // A gather command moves real people. Count the isolation only
+        // once the last listener actually walks out of earshot.
+        if self.dialogue.clearing_until > self.time()
+            && let Some(i) = self.subject()
+            && !self.overheard(i)
+        {
+            self.dialogue.clearing_until = 0.;
+            self.shock_subject(false);
+        }
+        let Some(mut check) = self.dialogue.check.take() else {
+            return;
+        };
+        let Some(i) = self.subject() else { return };
+        let now = self.time();
+        let a = &self.people[i];
+        if now > check.until
+            || !self.alive(i)
+            || a.direction != check.direction
+            || self.mind.cast[i].stage == RevealStage::Cracked
+            || self.hunted()
+        {
+            return;
+        }
+        // During a crowd warning the dreamer waits for the witnesses to
+        // look away before risking the walk.
+        let watched = self.r.tension >= crate::vigilance::WATCH
+            && a.notice.unusual.is_some_and(|t| now - t < 7.);
+        if self.mood.fire
+            || self.director.current.is_some()
+            || watched
+            || a.frozen()
+            || a.burning()
+            || a.reaction.is_some_and(|r| r.fleeing)
+        {
+            check.goal = None;
+        } else if let Some(goal) = check.goal {
+            if a.pos.distance_squared(goal) < 1.21 {
+                if let Some(at) = self.secret_spot() {
+                    self.people[i].notice.glance = Some(at);
+                    self.people[i].notice.glance_until = now + 1.;
+                }
+                if self.focus() == Some(i) && self.sight_of_player(i) {
+                    let before = self.mind.cast[i].stage;
+                    self.mind.cast[i].catch_tell();
+                    self.evidence(
+                        "tell",
+                        format!(
+                            "{}  /  I caught them checking the {}.",
+                            NAMES[i],
+                            self.area_label(goal)
+                        ),
+                    );
+                    self.resolve_pressure(i, before);
+                    return;
+                }
+            } else if a.route.is_empty() {
+                check.goal = None;
+            }
+        } else if now >= check.after && !self.at_chat(i) && a.errand.is_none() {
+            check.after = now + 1.;
+            if let Some(at) = self.secret_spot()
+                && let Some(goal) = self.landing(i, at, 2.2)
+                && self.go(i, goal, "Glancing over a shoulder", 18.)
+            {
+                self.people[i].directed = now + 12.;
+                check.goal = Some(goal);
+            }
+        }
+        self.dialogue.check = Some(check);
+    }
+
+    fn shock_subject(&mut self, blatant: bool) {
+        let Some(i) = self.subject() else { return };
+        if !self.alive(i) || self.people[i].frozen() {
+            return;
+        }
+        let scene = self.scene_id();
+        let defense = &mut self.mind.cast[i];
+        let before = defense.stage;
+        defense.shock(blatant);
+        if blatant {
+            self.assess(i, 3);
+        } else {
+            defense.reinforce_seed(30, Trigger::Shock(scene));
+        }
+        self.resolve_pressure(i, before);
+        if self.mind.cast[i].stage == RevealStage::Rattled
+            && self.dialogue.check.is_none()
+            && !self.opened.contains("tell")
+        {
+            self.begin_secret_check();
+        }
+    }
+
+    pub(crate) fn seed_request(&mut self, who: crate::game::Channel, text: &str) -> Option<String> {
+        use crate::game::Channel;
+        let (command, thesis) = text.split_once(':')?;
+        if !command.trim().eq_ignore_ascii_case("plant seed") {
+            return None;
+        }
+        let Some(world) = self.set.memory.filter(|_| !self.sandbox) else {
+            return Some("Enter a personal dream to plant an idea.".into());
+        };
+        let i = world.owner;
+        if !self.alive(i)
+            || self.people[i].frozen()
+            || matches!(who, Channel::Guest(j) if j != i || !self.can_talk(i))
+        {
+            return Some("That’s a thought for the dreamer.".into());
+        }
+        let thesis = thesis.trim().trim_end_matches(['.', '!', '?']).trim();
+        if thesis.is_empty()
+            || thesis.chars().count() > 120
+            || thesis.chars().any(char::is_control)
+            || self.blocks_disclosure(i, thesis)
+        {
+            return Some("Try one short thought without a suspect’s name.".into());
+        }
+        let now = self.time();
+        self.mind.cast[i].plant_seed(thesis.to_owned(), self.dives.depth() as u8, now);
+        Some(match who {
+            Channel::Architect => format!(
+                "{} is turning the thought over. Echo it in conversation or stir the room.",
+                NAMES[i]
+            ),
+            Channel::Guest(_) => "That thought… I’ve had it before, haven’t I?".into(),
+        })
+    }
+}
 
 mod sites;
 pub(crate) use sites::{Plot, Support, carry_supported};
@@ -460,6 +632,13 @@ impl Game {
             self.next_heat_route = self.time() + 0.72;
         }
         let line = if self.mood.fire {
+            let blatant = self.subject().is_some_and(|i| {
+                self.sight_of_player(i)
+                    && self.flame_origin().is_some_and(|p| {
+                        self.people[i].pos.distance(p.xz()) < 2.5 && self.sees(i, p.xz(), 0.35)
+                    })
+            });
+            self.shock_subject(blatant);
             self.hold("Guests are evacuating.");
             self.evacuate(true);
             "Fire! Guests are evacuating."
@@ -956,6 +1135,7 @@ impl Game {
         };
         let mut facts = crate::perception::Changes::default();
         let mut skipped = Vec::new();
+        let overheard_before = self.subject().is_some_and(|i| self.overheard(i));
 
         if let Some((h, nav)) = stage {
             if self.mood.fixes != w.fixes {
@@ -973,7 +1153,15 @@ impl Game {
         if self.mood.environment.fold != w.environment.fold {
             self.curvature.retarget(w.environment.fold, self.time());
         }
+        let was_sealed = self.has_sealed_safe();
         let old = std::mem::replace(&mut self.mood, w);
+        let global_shock = !old.dark && self.mood.dark
+            || self.mood.environment.fold.is_some()
+                && old.environment.fold != self.mood.environment.fold
+            || (old.gravity - 1.).abs() < 0.5 && (self.mood.gravity - 1.).abs() >= 0.5
+            || old.weather().lightning == 0. && self.mood.weather().lightning > 0.;
+        let breach =
+            old.cuts.len() < self.mood.cuts.len() || old.breaches.len() < self.mood.breaches.len();
         self.reconcile_party_after_edit(&old);
         self.track_fire(0.);
         let now = self.time();
@@ -1243,7 +1431,34 @@ impl Game {
         // cluster readable through the edit's spectral flash.
         let mut launch_center = glam::Vec3::ZERO;
         let mut launches = 0;
+        let mut bait = false;
         for p in added {
+            if let Some(i) = self.subject()
+                && self.sees(i, p.at(), p.extent())
+                && p.name().split(|c: char| !c.is_alphabetic()).any(|word| {
+                    matches!(
+                        word.to_ascii_lowercase().as_str(),
+                        "case"
+                            | "keepsake"
+                            | "watch"
+                            | "portrait"
+                            | "recorder"
+                            | "microphone"
+                            | "ring"
+                            | "key"
+                            | "camera"
+                            | "butterfly"
+                            | "hourglass"
+                            | "chessboard"
+                            | "king"
+                            | "wheel"
+                            | "rings"
+                            | "lyre"
+                    )
+                })
+            {
+                bait = true;
+            }
             if p.loose.is_some()
                 && !removed.iter().any(|q| p.same_rigid_body(q))
                 && let Some(center) = self.world.location(p)
@@ -1513,19 +1728,24 @@ impl Game {
             self.fire_response();
         }
         self.mood.fire_site = self.flame_site();
+        let mut staged = false;
         if let Some(direction) = direction {
+            let called = direction.op == "stage";
             if let Some(line) = self.direct_show(direction) {
+                staged = called;
                 facts.push(line);
             } else {
                 skipped.push("That event is not scheduled in the time left.");
             }
         }
+        let mut gathered = false;
         for m in moves {
             if self.mood.fire {
                 skipped.push("Guests are evacuating.");
                 continue;
             }
             let count = self.gather(&m.who, &m.destination);
+            gathered |= count > 0;
             if count == 0 {
                 skipped.push("Nobody could reach an open spot for that call.");
             } else if NAMES.contains(&m.who.as_str()) {
@@ -1546,6 +1766,14 @@ impl Game {
         if facts.is_empty() {
             bail!("{}", skipped.first().unwrap_or(&"No visible change."));
         }
+        // A collateral effect (a safe springing open in a blackout) is
+        // distinct from visibly conjuring a prop under the dreamer's nose.
+        let blatant = self.subject().is_some_and(|i| {
+            self.sight_of_player(i)
+                && facts
+                    .sites()
+                    .any(|(p, r)| self.people[i].pos.distance(p) < 2.5 && self.sees(i, p, r))
+        });
         if !facts.is_only_announcement() && self.has_sealed_safe() {
             let safe_sites: Vec<Vec2> = facts.sites().map(|(p, _)| p).collect();
             let global_bend = self.mood.gravity < 0.65
@@ -1557,6 +1785,25 @@ impl Game {
         let sites: Vec<_> = facts.sites().take(8).collect();
         let (event, refundable) =
             self.observe(facts, true, replay.as_ref().is_none_or(|step| step.redo));
+        if replay.is_none()
+            && !self.mood.fire
+            && let Some(i) = self.subject()
+        {
+            let local = sites.iter().any(|(p, r)| self.sees(i, *p, *r));
+            let isolated = overheard_before && !self.overheard(i);
+            if gathered && overheard_before && !isolated {
+                self.dialogue.clearing_until = self.time() + 18.;
+            }
+            if global_shock
+                || staged
+                || bait
+                || isolated
+                || (breach && local)
+                || (was_sealed && self.safe_opened && (local || self.set.memory.is_some()))
+            {
+                self.shock_subject(blatant);
+            }
+        }
         self.record("World", &event);
         self.save_frame();
         let stage = if skipped.is_empty() && replay.as_ref().is_none_or(|r| !r.mixed) {
@@ -2051,20 +2298,33 @@ impl Game {
             return false;
         }
         if action == "inspect" {
-            return invited && self.investigate(i, target);
+            return invited && !self.defends(i) && self.investigate(i, target);
+        }
+        if self.defends(i) {
+            let stage = self.mind.cast[i].stage;
+            match action {
+                "check_secret" if stage == RevealStage::Rattled && target == "here" => {
+                    if self.dialogue.check.is_none() {
+                        self.begin_secret_check();
+                    }
+                    return self.dialogue.check.is_some();
+                }
+                "slip" => {
+                    return stage == RevealStage::Slip
+                        && invited
+                        && self.can_talk(i)
+                        && target == "player";
+                }
+                "concede" | "confide" => {
+                    return stage == RevealStage::Cracked
+                        && invited
+                        && self.can_talk(i)
+                        && target.eq_ignore_ascii_case("player");
+                }
+                _ => {}
+            }
         }
         if action == "confide" {
-            if let Some(c) = self.confidence(i) {
-                if !invited || !target.eq_ignore_ascii_case("player") || !self.confidence_ready(i) {
-                    return false;
-                }
-                let line = self.dream.fill(&c.line);
-                self.evidence(
-                    "confidence",
-                    format!("{} told me privately, “{line}”", NAMES[i]),
-                );
-                return true;
-            }
             return invited
                 && target.eq_ignore_ascii_case("player")
                 && self.can_confide(i)

@@ -43,6 +43,7 @@ mod mastery;
 mod mechanism;
 mod memory;
 mod mezzanine;
+mod mind;
 mod mobius;
 mod moulding;
 mod native;

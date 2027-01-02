@@ -218,6 +218,12 @@ pub struct Programme {
     pub seconds: i32,
     pub cues: Vec<Cue>,
 }
+#[cfg(test)]
+impl Programme {
+    pub fn at(&self, id: &str) -> f32 {
+        self.cues.iter().find(|c| c.id == id).unwrap().at
+    }
+}
 #[derive(Debug, Clone, Deserialize)]
 pub struct Cue {
     pub at: f32,
@@ -1926,7 +1932,15 @@ mod tests {
         ] {
             assert!(Change::parse(&w, invalid).is_err(), "{invalid}");
         }
-        assert_eq!(Dream::new(1737325).program().seconds, 270);
+        for program in BOOK.programs.values() {
+            assert_eq!(program.seconds, 720);
+            let mut end = 0.;
+            for cue in &program.cues {
+                assert!(cue.call_at() > end);
+                end = cue.at + cue.event().seconds;
+            }
+            assert!(end < program.seconds as f32);
+        }
         for seed in 0..100 {
             let d = Dream::new(seed);
             let w = d.fill(&d.mission().witness);

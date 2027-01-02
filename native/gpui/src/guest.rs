@@ -75,6 +75,11 @@ impl Game {
         ]) {
             self.assess(id, 4);
         }
+        // Real contradictions still matter to a distrustful guest, even
+        // when they would refuse a normal request.
+        if let Some(line) = self.challenge(id, text) {
+            return line;
+        }
         if self.people[id].anxiety >= 60 {
             return "Please give me some space. I’m going to find a friend.".into();
         }
@@ -243,30 +248,9 @@ impl Game {
                 return self.memory_safe_reply(id, world);
             }
             if id == world.owner {
-                return world.hint.clone();
+                return "I know every face in this place. I don’t remember yours.".into();
             }
             return format!("{} told me, “{}”", world.room.host, world.hint);
-        }
-        if let Some(c) = self.confidence(id) {
-            let pressing = c.topics.iter().any(|t| words.contains(&t.as_str()))
-                || has(&["secret", "alone", "trust me", "tell me now", "between us"]);
-            if pressing || (self.people[id].follow.is_some() && has(&["who", "why", "now", "here"]))
-            {
-                if self.decide(id, "confide", "player", "Speaking quietly", true) {
-                    return self.dream.fill(&c.line);
-                }
-                if self.overheard(id) {
-                    return "Too many ears here. Ask me to come with you. We can talk outside."
-                        .into();
-                }
-                if self.director.owns(id) {
-                    return "Give me a moment to step away. Will you walk with me?".into();
-                }
-                if !self.introduced(id) {
-                    return "I don’t think we’ve met. Can I count on your discretion?".into();
-                }
-                return "Come a little closer. I don't want people to hear.".into();
-            }
         }
         if id == self.dream.witness {
             match self.dream.index {
@@ -467,8 +451,8 @@ impl Game {
 
         if self.dream.index == 0 {
             match id{
-                0 if self.overheard(id)=>"Can we talk somewhere quieter? I’ll come with you.".into(),
-                0=>"You wanted to ask about the last car?".into(),
+                0 if self.overheard(id)=>"All these people and you want to question me here?".into(),
+                0=>"Have we met? You seem very interested in my plans.".into(),
                 1=>"Someone slipped Mira a brass key. I haven’t found the courage to ask her why.".into(),
                 2 if id==self.dream.answer=>"I’ve been taking pictures. My film’s nearly gone.".into(),
                 2 if has(&["suites","mira","dawn","see","leave","leaving","know","picture"])=>"Mira slipped out of the suites with someone in the dark at dawn, heading for the garage. You’d have to look inside a dream to know who.".into(),

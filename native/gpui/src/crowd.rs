@@ -1202,7 +1202,7 @@ mod seating_tests {
         }
     }
     #[test]
-    #[ignore = "Simulate the first two minutes of 32 receptions with different guest routes"]
+    #[ignore = "Simulate two performances at 32 receptions with different guest routes"]
     fn reception_queue_sweep() {
         let mut missed = vec![];
         for seed in [613998, 1737324, 613999].into_iter().chain(0..29) {
@@ -1214,7 +1214,7 @@ mod seating_tests {
             ] {
                 g.queue_request(request, true).unwrap().unwrap();
             }
-            for _ in 0..(150 * 60) {
+            for _ in 0..((g.dream.program().at("toast") as usize + 90) * 60) {
                 g.tick();
                 if (g.mood.gravity - 0.2).abs() < 0.001 {
                     break;
