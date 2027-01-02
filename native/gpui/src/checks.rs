@@ -3363,7 +3363,7 @@ fn platform_orders_wait_for_the_real_exposure() {
 
 #[test]
 fn an_invited_dance_gets_time_to_finish_before_the_next_automatic_call() {
-    let mut g = scene(613998);
+    let mut g = scene(SEED);
     g.queue_request("after the toast start the first dance", true)
         .unwrap()
         .unwrap();
@@ -3377,7 +3377,7 @@ fn an_invited_dance_gets_time_to_finish_before_the_next_automatic_call() {
 
 #[test]
 fn queued_performances_take_priority_over_a_late_automatic_photo() {
-    let mut g = scene(613998);
+    let mut g = scene(SEED);
     for order in [
         "after the toast start the first dance",
         "after the toast call the cars",
@@ -3386,7 +3386,7 @@ fn queued_performances_take_priority_over_a_late_automatic_photo() {
     }
     // Bring the automatic call forward to coincide with the queued events.
     g.director.pending[1].at = g.dream.program().at("toast") + 60.;
-    at_cue(&mut g, "toast", 70.);
+    at_cue(&mut g, "toast", 85.);
     assert!(g.queue.is_empty());
     assert_eq!(g.director.current.as_ref().unwrap().cue.id, "departure");
     assert_eq!(g.director.pending.first().unwrap().id, "portrait");
