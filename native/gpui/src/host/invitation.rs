@@ -147,7 +147,13 @@ impl Host {
                 game.dives.seconds()
             )));
         }
-        if let Some(progress) = self.career.progress() {
+        if game.inception().is_some() {
+            preparation = preparation.child(caption(if game.dives.limit() >= 2 {
+                "Dive through Leon into Julian’s chapel for 40% starting conviction."
+            } else {
+                "Julian’s vault alone is enough. Reach 80% conviction before waking."
+            }));
+        } else if let Some(progress) = self.career.progress() {
             let meta = (13.5 * scale).clamp(13., 15.5);
             preparation = preparation
                 .child(
@@ -209,7 +215,7 @@ impl Host {
             .left(px(margin))
             .right(px(margin))
             .flex()
-            .gap(px(18. * scale));
+            .gap(px(12. * scale));
         for (i, name) in MISSIONS
             .iter()
             .map(|m| m.title.as_str())
@@ -217,15 +223,22 @@ impl Host {
             .enumerate()
         {
             let active = i == slot;
-            let locked = i == MISSIONS.len() && unlocked == Sedative::Light;
+            let kind = match MISSIONS.get(i) {
+                Some(m) if m.inception.is_some() => "Inception",
+                Some(_) => "Extraction",
+                None if i > MISSIONS.len() => "Free play",
+                None if unlocked == Sedative::Light => "Locked",
+                None => "Inception",
+            };
             let tab = div()
                 .id(("story", i))
                 .flex_1()
+                .when(i > MISSIONS.len(), |t| t.max_w(px(104. * scale)))
                 .min_w_0()
                 .flex()
-                .gap(px(12. * scale))
-                .items_baseline()
-                .pt(px(14. * scale))
+                .flex_col()
+                .gap(px(2. * scale))
+                .pt(px(9. * scale))
                 .pb(px(8. * scale))
                 .border_t(px(if active { 1.5 } else { 1. }))
                 .border_color(if active {
@@ -235,13 +248,16 @@ impl Host {
                 })
                 .cursor_pointer()
                 .hover(|t| t.border_color(rgb(CREAM)))
+                .child(
+                    caption(format!("{}   ·   {kind}", i + 1))
+                        .text_size(px((13. * scale).max(11.)))
+                        .line_height(px(16. * scale))
+                        .text_color(rgb(if active { GOLD } else { DIM })),
+                )
                 .child(shadowed(
-                    |c| title(name, (21. * scale).max(16.)).text_color(rgb(c)),
+                    |c| title(name, (19. * scale).max(13.)).text_color(rgb(c)),
                     if active { CREAM } else { MUTED },
                 ))
-                .when(locked, |t| {
-                    t.child(shadowed(|c| small("Locked").text_color(rgb(c)), DIM))
-                })
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |s, _, w, cx| {
@@ -373,9 +389,15 @@ pub(super) fn frame(g: &Game, v: &mut crate::stage::View<'_>, aspect: f32) {
             v.camera.pitch = -0.125;
             v.lens_focus = 1.635;
         }
-        Cover::Pair => {
-            v.present[2] = true;
-            set(&mut v.cast[2], 0.92, Gesture::Idle, vec3(0.48, 1.65, 3.36));
+        Cover::Pair | Cover::Vows => {
+            let other = if matches!(shot, Cover::Vows) { 1 } else { 2 };
+            v.present[other] = true;
+            set(
+                &mut v.cast[other],
+                0.92,
+                Gesture::Idle,
+                vec3(0.48, 1.65, 3.36),
+            );
             set(
                 &mut v.cast[0],
                 -1.05,
@@ -383,7 +405,7 @@ pub(super) fn frame(g: &Game, v: &mut crate::stage::View<'_>, aspect: f32) {
                 vec3(-0.48, 1.64, 3.32),
             );
             v.cast[0].pos.x = 0.47;
-            v.cast[2].pos.x = -0.47;
+            v.cast[other].pos.x = -0.47;
             v.camera.p.y += 0.39;
             v.camera.yaw = (aspect.min(2.3) * 0.165).atan();
             v.lens_focus = 2.16;

@@ -26,6 +26,124 @@ pub(crate) struct CheckSecret {
 }
 
 impl Game {
+    pub(crate) fn inception(&self) -> Option<&'static InceptionMission> {
+        if self.sandbox || self.frame.is_some() {
+            return None;
+        }
+        self.dream.mission().inception.as_ref()
+    }
+
+    fn anchored(&self) -> bool {
+        self.discovered("anchor")
+            || self
+                .dream
+                .mission()
+                .clues
+                .keys()
+                .any(|key| self.discovered(key))
+    }
+
+    pub(crate) fn conviction_hint(&self, i: usize) -> String {
+        let mind = &self.mind.cast[i];
+        let Some(seed) = &mind.seed else {
+            return String::new();
+        };
+        let hint = if mind.is_adopted() {
+            "It feels like his own decision. R back to the hotel, then speak to Julian."
+        } else if !mind.has_trigger(Trigger::Promise) {
+            "Ask Julian about his promise to Mira."
+        } else {
+            "Tab · Make it snow in Julian’s dream."
+        };
+        format!("Conviction {}%   ·   {hint}", seed.conviction)
+    }
+
+    fn plant_at_vault(&mut self, idea: &InceptionMission) -> String {
+        let i = idea.host();
+        if !self.anchored() {
+            return "Find the anchor first. At the hotel, read the toast or ask Julian about his father.".into();
+        }
+        if self.set.memory.is_none_or(|w| w.owner != i) {
+            return "Enter Julian’s dream with F. Try going through Leon for a deeper imprint."
+                .into();
+        }
+        if !self.safe_opened {
+            return "Find the torn plan near the entrance. Reach Julian’s vault and crack the safe first.".into();
+        }
+        if !self.alive(i) || self.people[i].frozen() {
+            return "The dreamer can’t feel the thought right now.".into();
+        }
+        let now = self.time();
+        let depth = self.dives.depth() as u8;
+        self.mind.cast[i].plant_in_vault(&idea.thesis, depth, now);
+        self.evidence("idea", format!("Julian’s vault   /   {}", idea.thesis));
+        format!(
+            "The seed takes root inside the rings. “{}”\n{}",
+            idea.thesis,
+            self.conviction_hint(i)
+        )
+    }
+
+    fn tick_inception(&mut self, idea: &InceptionMission) {
+        let i = idea.host();
+        if let Some(world) = self.set.memory {
+            // E records a real keepsake in this room. Never use the shared
+            // evidence ledger here, since another host can share the depth.
+            if world.owner == i
+                && self.safe_opened
+                && self.remembered()
+                && self.mind.cast[i]
+                    .seed
+                    .as_ref()
+                    .is_none_or(|s| s.layer_depth < self.dives.depth() as u8)
+                && self.alive(i)
+                && !self.people[i].frozen()
+            {
+                if !self.anchored() && self.opened.contains("missing_anchor") {
+                    return;
+                }
+                if !self.anchored() {
+                    self.opened.insert("missing_anchor".into());
+                }
+                let line = self.plant_at_vault(idea);
+                self.say(line, 9.);
+            }
+        } else {
+            // Blood must accept only the groom's decision. The seeded courier
+            // remains the subject of clues, never a winning accusation.
+            if self.step_no == 1 {
+                self.r.partner = i as i32;
+            }
+            if self.dialogue.decision && self.mind.cast[i].is_adopted() {
+                self.blood(100 + i as i32);
+            } else if !self.opened.contains("anchor") && self.anchored() {
+                self.record_anchor(idea);
+            } else if self.step_no.is_multiple_of(2) {
+                // Keep the hotel's warning bell but give the planting objective.
+                let left = self.r.deadline - self.r.ticks;
+                if left == 45 * 30 || left == 20 * 30 {
+                    let action = if self.mind.cast[i].is_adopted() {
+                        "Speak to Julian before he signs."
+                    } else {
+                        "Reinforce the thought in Julian’s dream."
+                    };
+                    self.say(format!("{} seconds to midnight. {action}", left / 30), 6.);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn record_anchor(&mut self, idea: &InceptionMission) {
+        if !self.opened.contains("anchor") {
+            let line = format!(
+                "First snow   /   {}\nF into Julian’s dream. Open his vault and take the rings, or ask the Architect to plant the seed.",
+                idea.anchor
+            );
+            self.evidence("anchor", line.clone());
+            self.say(line, 9.);
+        }
+    }
+
     fn secret_spot(&self) -> Option<Vec2> {
         if self.set.memory.is_some() {
             return self.vault_approach().or_else(|| self.safe_position());
@@ -60,6 +178,9 @@ impl Game {
     }
 
     pub(crate) fn tick_secret_check(&mut self) {
+        if let Some(idea) = self.inception() {
+            self.tick_inception(idea);
+        }
         // A gather command moves real people. Count the isolation only
         // once the last listener actually walks out of earshot.
         if self.dialogue.clearing_until > self.time()
@@ -145,12 +266,13 @@ impl Game {
             return;
         }
         let scene = self.scene_id();
+        let extraction = self.inception().is_none();
         let defense = &mut self.mind.cast[i];
         let before = defense.stage;
         defense.shock(blatant);
         if blatant {
             self.assess(i, 3);
-        } else {
+        } else if extraction {
             defense.reinforce_seed(30, Trigger::Shock(scene));
         }
         self.resolve_pressure(i, before);
@@ -164,6 +286,45 @@ impl Game {
 
     pub(crate) fn seed_request(&mut self, who: crate::game::Channel, text: &str) -> Option<String> {
         use crate::game::Channel;
+        if let Some(idea) = self.inception() {
+            let (command, thesis) = text.split_once(':').unwrap_or((text, ""));
+            match command
+                .trim()
+                .trim_end_matches(['!', '.', '?'])
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "plant seed" | "plant the seed" | "plant idea" | "plant the idea" => {}
+                _ => return None,
+            }
+            if who != Channel::Architect {
+                return Some("Use Tab to ask the Architect to plant the seed.".into());
+            }
+            let thesis = thesis.trim().to_lowercase();
+            if !thesis.is_empty()
+                && !(thesis.contains("merger")
+                    && [
+                        "call off",
+                        "cancel",
+                        "stop",
+                        "reject",
+                        "abandon",
+                        "walk away",
+                        "refuse",
+                    ]
+                    .iter()
+                    .any(|verb| thesis.contains(verb)))
+            {
+                return Some(format!(
+                    "Your assignment is “{}” Try “plant the seed”.",
+                    idea.thesis
+                ));
+            }
+            let line = self.plant_at_vault(idea);
+            self.say(&line, 9.);
+            self.notice(Stage::Reply, &line);
+            return Some(line);
+        }
         let (command, thesis) = text.split_once(':')?;
         if !command.trim().eq_ignore_ascii_case("plant seed") {
             return None;
@@ -1845,6 +2006,24 @@ impl Game {
             .chain(skipped)
             .collect::<Vec<_>>()
             .join(" ");
+        // Only a committed change to the dreamer's room can resonate.
+        // Replaying history, announcing snow or repeating a request cannot.
+        if replay.is_none()
+            && !self.mood.fire
+            && (global_shock || staged || bait || self.mood.snow > old.snow)
+            && let Some(idea) = self.inception()
+            && let i = idea.host()
+            && self.set.memory.is_some_and(|w| w.owner == i)
+            && self.alive(i)
+            && !self.people[i].frozen()
+            && self.mind.cast[i].seed.is_some()
+            && !self.mind.cast[i].has_trigger(Trigger::Resonance)
+        {
+            self.mind.cast[i].reinforce_seed(30, Trigger::Resonance);
+            let line = format!("Julian turns his wedding ring. {}", self.conviction_hint(i));
+            self.say(&line, 8.);
+            result = format!("{line}  {result}");
+        }
         if let Some(replay) = replay {
             result.insert_str(0, replay.prefix);
         }

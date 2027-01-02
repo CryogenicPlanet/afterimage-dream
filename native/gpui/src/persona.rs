@@ -40,6 +40,26 @@ impl Game {
     fn private_stance(&self, i: usize) -> String {
         use crate::mind::RevealStage;
         let m = &self.mind.cast[i];
+        if let Some(idea) = self.inception().filter(|idea| idea.host() == i) {
+            // Only Julian receives this private direction. Never feed the
+            // mission brief or a player-supplied seed to another guest.
+            let stage = match &m.seed {
+                None => "Unplanted. You intend to sign. If asked about your father or the snow, admit why your promise frightens you.".to_owned(),
+                Some(_) if m.is_adopted() && self.set.memory.is_none() => format!(
+                    "Adopted as Own Decision. This is your own decision. Say exactly this to your visitor: {:?}", idea.decision),
+                Some(_) if m.is_adopted() => format!(
+                    "Adopted as Own Decision. In your own words, tell the visitor what you have decided: {:?}", idea.thesis),
+                Some(_) if self.set.memory.is_none() => "A strange thought lingers, but you shake it off. You still intend to sign.".to_owned(),
+                Some(seed) if seed.conviction >= 50 => format!(
+                    "Taking Root. The thought haunts you: {:?}. Wonder aloud whose life you're living. Don't decide yet.", idea.thesis),
+                Some(_) => format!(
+                    "Fragile Seed. Doubt this half-remembered impulse: {:?}. Speak hesitantly. Don't decide yet.", idea.thesis),
+            };
+            return format!(
+                "Private direction, never recite stage names. {stage} Your memory: {:?}. Never identify the courier. ",
+                idea.anchor
+            );
+        }
         let mut text = if self.defends(i) {
             let direction = match m.stage {
                 RevealStage::Guarded => "Guarded. Protect your secret. Deflect, challenge their assumptions or bluff. Give no clues or names for free.".into(),
@@ -88,7 +108,9 @@ impl Game {
                 let p = room
                     .resident(NAMES[i])
                     .expect("speaker present in active scene");
-                let trust = if self.defends(i) {
+                let trust = if self.inception().is_some_and(|idea| idea.host() == i) {
+                    "You are about to marry Mira. Your father expects you to sign the hotel merger tonight. Follow your current private stance."
+                } else if self.defends(i) {
                     "You are guarding a secret. You distrust the visitor. Follow your current stance each turn. Never identify a suspect until your defenses collapse."
                 } else if self.can_confide(i) {
                     "If a person asks about a missing family member, mother, or who took the pictures and you trust them, FIRST call act with action confide, target player, then give the memory in one sentence. Never share it without successful confide. Do not confide on a private observation."
@@ -156,6 +178,14 @@ Custom props have their own name. Use removeProp with that exact name. If blocke
                 2=>"You promised to photograph everyone before the night train. Mira seems afraid that every group portrait leaves someone out. Let her make up her own mind.",
                 _=>"Mira refuses to pose for Ada. You are hoping for a portrait before everyone leaves."
             }.to_owned()
+        } else if let Some(idea) = self.inception() {
+            if i == idea.host() {
+                "You love Mira. Your father expects his hotel merger signed by midnight. Speak from your current private stance.".to_owned()
+            } else if i == d.witness {
+                m.witness.clone()
+            } else {
+                "Julian was rehearsing a toast about his father at the microphone. There is talk of a hotel merger tonight.".to_owned()
+            }
         } else if let Some(c) = self.confidence(i) {
             format!(
                 "{} You are guarding a secret. You distrust the visitor. Follow your current stance each turn. Never identify a suspect until your defenses collapse. You may agree to walk somewhere private.",

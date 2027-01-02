@@ -9,6 +9,7 @@ use crate::{
 use std::collections::VecDeque;
 
 const COUNT: usize = NAMES.len();
+const SHAKE_OFF: &str = "I had the strangest thought about walking out into the snow… No, forget it. He’s expecting my signature.";
 pub struct Exchange {
     pub who: Channel,
     pub question: String,
@@ -17,6 +18,9 @@ pub struct Exchange {
 }
 #[derive(Default)]
 pub struct Dialogue {
+    // Resolve the confirmed hotel line on a simulation step so synchronous
+    // and asynchronous replies both go through the host's end-of-run handling.
+    pub(crate) decision: bool,
     pub history: VecDeque<Exchange>,
     pub(crate) check: Option<crate::interaction::CheckSecret>,
     pub(crate) clearing_until: f32,
@@ -230,6 +234,60 @@ impl Game {
     }
 
     pub fn listen(&mut self, who: Channel, request: &str, reply: &str) {
+        // The bridge delivers only completed, non-stale guest turns here.
+        // Don't let a model claim a victory or contradict the final decision.
+        let mut reply = reply;
+        if let Some(idea) = self.inception()
+            && let i = idea.host()
+            && who == Channel::Guest(i)
+            && !request.trim().is_empty()
+            && !reply.trim().is_empty()
+            && self.started
+            && self.r.outcome == 0
+            && !self.hunted()
+            && !self.mood.fire
+            && self.can_talk(i)
+        {
+            let mind = &self.mind.cast[i];
+            if mind.seed.is_none() && reply.contains(&idea.decision) {
+                reply = "Ask me again at midnight. My father still expects me to sign.";
+                self.spoken(i, reply);
+            } else if self.set.memory.is_none() && mind.seed.is_some() {
+                let line = if mind.is_adopted() {
+                    self.dialogue.decision = true;
+                    idea.decision.as_str()
+                } else {
+                    SHAKE_OFF
+                };
+                if reply.trim() != line {
+                    self.spoken(i, line);
+                    reply = line;
+                }
+                if !self.dialogue.decision {
+                    self.say(
+                        format!(
+                            "{}    {line}\nF back into Julian’s dream to reinforce the seed. {}",
+                            idea.target,
+                            self.conviction_hint(i)
+                        ),
+                        10.,
+                    );
+                }
+            } else if self.set.memory.is_some_and(|w| w.owner == i) && mind.seed.is_some() {
+                self.say(
+                    format!("{}    {reply}\n{}", idea.target, self.conviction_hint(i)),
+                    9.,
+                );
+            } else if self.set.memory.is_none() && self.opened.contains("anchor") {
+                self.say(
+                    format!(
+                        "{}    {reply}\nF into Julian’s dream. Open the vault and take the rings.",
+                        idea.target
+                    ),
+                    9.,
+                );
+            }
+        }
         if who == Channel::Guest(self.dream.witness)
             && self.frame.is_none()
             && self.set.memory.is_none()
@@ -245,6 +303,7 @@ impl Game {
                     detail.contains("print")
                         && (detail.contains("strongbox") || detail.contains("302"))
                 }
+                3 => detail.contains("garage") && detail.contains("contract"),
                 _ => {
                     detail.contains("garage") && (detail.contains("mic") || detail.contains("tape"))
                 }
@@ -324,6 +383,7 @@ impl Game {
         self.dream.fill(match self.dream.index {
             0 => "The second tag begins with “{initial}”. I shouldn’t have said that.",
             1 => "The signature on the receipt ends in “{last}”. Leave it there.",
+            3 => "The courier signed for the pen with an initial. “{initial}”.",
             _ => "There’s an initial on the tape. “{initial}”. That’s all.",
         })
     }
@@ -407,6 +467,52 @@ impl Game {
         self.discovered(room).then_some(room)
     }
 
+    fn inception_challenge(
+        &mut self,
+        idea: &crate::data::InceptionMission,
+        personal: bool,
+    ) -> Option<String> {
+        let i = idea.host();
+        let m = &mut self.mind.cast[i];
+        if self.set.memory.is_none() {
+            if m.seed.is_some() {
+                return Some(if m.is_adopted() {
+                    idea.decision.clone()
+                } else {
+                    SHAKE_OFF.into()
+                });
+            }
+            if personal {
+                self.record_anchor(idea);
+                return Some(idea.anchor.clone());
+            }
+            return None;
+        }
+        if m.seed.is_none() {
+            if personal {
+                self.begin_secret_check();
+                return Some(
+                    "The promise is engraved inside the rings. Please, leave them where they are."
+                        .into(),
+                );
+            }
+            return None;
+        }
+        if personal {
+            m.reinforce_seed(30, Trigger::Promise);
+        }
+        Some(
+            if m.is_adopted() {
+                "I can see her waiting out there. Let him keep the hotel. I’m going with Mira."
+            } else if m.has_trigger(Trigger::Promise) || m.has_trigger(Trigger::Resonance) {
+                "I remember my mother waiting at that window. Is that how Mira will remember me?"
+            } else {
+                "I keep hearing my father’s voice. I think it’s coming from my mouth."
+            }
+            .into(),
+        )
+    }
+
     /// Called once when a guest actually takes a turn. The returned line is
     /// the local performance and also the fallback if a live voice drops.
     pub(crate) fn challenge(&mut self, i: usize, text: &str) -> Option<String> {
@@ -414,7 +520,8 @@ impl Game {
             return None;
         }
         let lower = text.to_lowercase().replace('’', "'");
-        if let Some(seed) = &self.mind.cast[i].seed
+        if self.inception().is_none()
+            && let Some(seed) = &self.mind.cast[i].seed
             && lower.contains(&seed.thesis.to_lowercase().replace('’', "'"))
         {
             let scene = self.scene_id();
@@ -454,13 +561,25 @@ impl Game {
         {
             return None;
         }
-        let evidence = self.confrontation(&words);
         let topic = self
             .dream
             .mission()
             .confidence
             .as_ref()
             .is_some_and(|c| c.topics.iter().any(|t| has(t.as_str())));
+        if let Some(idea) = self.inception().filter(|idea| idea.host() == i) {
+            let personal = topic
+                || [
+                    "troubling you",
+                    "on your mind",
+                    "what's wrong",
+                    "worried about",
+                ]
+                .iter()
+                .any(|s| lower.contains(s));
+            return self.inception_challenge(idea, personal);
+        }
+        let evidence = self.confrontation(&words);
         let pressing = topic
             || (has("who") && !matches!(words.as_slice(), ["who", "are", "you"]))
             || [
@@ -490,6 +609,7 @@ impl Game {
             RevealStage::Guarded => match self.dream.index {
                 0 => "You’ve mistaken a wedding for a getaway. Who put that in your head?".into(),
                 1 => "You’re asking about a family photograph. What gives you the right?".into(),
+                3 => "The contract is a family matter. Who told you about it?".into(),
                 _ => "A microphone squeals and suddenly everyone’s a suspect?".into(),
             },
             RevealStage::Rattled => match evidence {
@@ -564,6 +684,11 @@ impl Game {
     // that happens to begin with "hello". Remember authored words as context
     // for the character on the next, model-backed turn.
     pub fn greeting(&self, id: usize, request: &str) -> Option<&'static str> {
+        if self.inception().is_some_and(|idea| idea.host() == id)
+            && self.mind.cast[id].seed.is_some()
+        {
+            return None;
+        }
         let s = request.to_lowercase();
         let s = s.trim_matches(|c: char| c.is_whitespace() || "!.?,".contains(c));
         let named = s
@@ -950,5 +1075,184 @@ mod tests {
         assert_eq!(g.recent_sighting(2, 4), Some(expected));
         g.step_no += 60 * 76;
         assert_eq!(g.recent_sighting(2, 4), None);
+    }
+}
+
+#[cfg(test)]
+mod inception_tests {
+    use crate::{
+        bridge::Company,
+        data::Resources,
+        game::{Channel, Game},
+        mastery::Loadout,
+        playtest::{face_actor, face_fixture},
+    };
+    use anyhow::Result;
+
+    const JULIAN: usize = 1;
+    const GROOM: Channel = Channel::Guest(JULIAN);
+    const ARCHITECT: Channel = Channel::Architect;
+
+    fn meet_at_vault(g: &mut Game) -> Result<()> {
+        // The broken lock draws Julian up to the loft. Meet him in the
+        // doorway, with a clear line of sight to the player.
+        let door = g.vault_approach().unwrap();
+        crate::playtest::walk_to(g, door)?;
+        for _ in 0..48 * 60 {
+            if g.can_talk(JULIAN) {
+                break;
+            }
+            g.tick();
+        }
+        face_actor(g, JULIAN)
+    }
+
+    #[test]
+    fn inception_mission_can_be_planted_reinforced_and_won_on_foot() -> Result<()> {
+        let mut company = Company::new(&Resources::locate()?, true);
+        let mut g = Game::new(1737327)?;
+        assert_eq!(g.title(), "The Second Thought");
+        let idea = g.inception().unwrap();
+        g.dives.loadout = Loadout::staged(1);
+        g.start();
+        face_actor(&mut g, JULIAN)?;
+        assert!(g.prompt_for(GROOM, "Hello", false).contains("Unplanted"));
+        assert!(!g.persona(Channel::Guest(5)).contains(&idea.thesis));
+        g.listen(GROOM, "Your decision?", &idea.decision);
+        g.tick();
+        assert_ne!(g.dialogue.context(GROOM), idea.decision);
+        assert_eq!(g.r.outcome, 0);
+        assert!(!g.opened.contains("anchor"));
+        company.ask(
+            &mut g,
+            GROOM,
+            "Why does your father want this merger?",
+            false,
+        );
+        assert!(g.opened.contains("anchor"));
+        g.enter_dream()?;
+        company.ask(&mut g, ARCHITECT, "Plant the seed", false);
+        assert!(g.mind.cast[JULIAN].seed.is_none());
+        face_fixture(&mut g, "seam")?;
+        assert!(g.use_fixture() && g.safe_opened);
+        face_fixture(&mut g, "memory")?;
+        assert!(g.use_fixture());
+        g.tick();
+        let conviction = |g: &Game| g.mind.cast[JULIAN].seed.as_ref().unwrap().conviction;
+        assert_eq!(conviction(&g), 35);
+        assert!(g.prompt_for(GROOM, "Well?", false).contains("Fragile Seed"));
+        assert!(
+            !g.prompt_for(Channel::Guest(5), "Well?", false)
+                .contains(&idea.thesis)
+        );
+        g.wake()?;
+        face_actor(&mut g, JULIAN)?;
+        company.ask(&mut g, GROOM, "Tell me about the merger.", false);
+        assert!(g.dialogue.context(GROOM).contains("forget it"));
+        g.listen(GROOM, "Really?", &idea.decision);
+        assert!(g.dialogue.context(GROOM).contains("forget it"));
+        company.ask(&mut g, ARCHITECT, "Make it snow", false);
+        assert_eq!(conviction(&g), 35);
+        assert_eq!(g.r.outcome, 0);
+
+        // Leon remembers the groom. Julian's chapel is still open on this route.
+        face_actor(&mut g, 5)?;
+        g.enter_dream()?;
+        company.ask(&mut g, ARCHITECT, "Plant the seed", false);
+        assert!(g.mind.cast[5].seed.is_none());
+        face_actor(&mut g, JULIAN)?;
+        g.enter_dream()?;
+        assert_eq!(g.dives.depth(), 2);
+        company.ask(
+            &mut g,
+            ARCHITECT,
+            "Plant the idea: call off the merger",
+            false,
+        );
+        assert!(conviction(&g) > 35);
+        meet_at_vault(&mut g)?;
+        company.ask(
+            &mut g,
+            GROOM,
+            "What did you promise Mira in the snow?",
+            false,
+        );
+        let first = conviction(&g);
+        assert!((60..80).contains(&first));
+        assert!(g.prompt_for(GROOM, "Well?", false).contains("Taking Root"));
+        company.ask(&mut g, GROOM, "Remember your father?", false);
+        assert_eq!(conviction(&g), first);
+        company.ask(&mut g, ARCHITECT, "Make it snow", false);
+        assert!(g.mood.snow > 0.);
+        assert_eq!(conviction(&g), 100);
+        assert!(g.mind.cast[JULIAN].is_adopted());
+        assert_eq!(g.r.outcome, 0);
+        g.wake()?;
+        face_actor(&mut g, JULIAN)?;
+        company.ask(&mut g, GROOM, "What have you decided?", false);
+        assert_eq!(g.r.outcome, 0);
+        g.wake()?;
+        assert_eq!(g.r.outcome, 0);
+        face_actor(&mut g, JULIAN)?;
+        assert!(
+            g.prompt_for(GROOM, "Well?", false)
+                .contains("Adopted as Own Decision")
+        );
+        g.listen(GROOM, "", &idea.decision);
+        g.tick();
+        assert_eq!(g.r.outcome, 0);
+        company.ask(&mut g, GROOM, "What have you decided?", false);
+        g.tick();
+        assert_eq!(g.r.outcome, 1);
+        assert_eq!(g.dialogue.context(GROOM), idea.decision);
+        assert!(g.ending().contains("Inception"));
+        Ok(())
+    }
+
+    #[test]
+    fn light_sedation_can_win_with_the_contract_and_both_distinct_actions() -> Result<()> {
+        let mut g = Game::new(1737327)?;
+        let mut company = Company::new(&Resources::locate()?, true);
+        g.start();
+        assert_eq!(g.dives.limit(), 1);
+        face_actor(&mut g, JULIAN)?;
+        g.enter_dream()?;
+        face_fixture(&mut g, "seam")?;
+        assert!(g.use_fixture() && g.safe_opened);
+        company.ask(&mut g, ARCHITECT, "Plant the seed", false);
+        assert!(g.mind.cast[JULIAN].seed.is_none());
+        assert!(g.dialogue.context(ARCHITECT).contains("anchor"));
+        g.wake()?;
+        assert!(g.inspect("suites"));
+        face_actor(&mut g, JULIAN)?;
+        g.enter_dream()?;
+        company.ask(&mut g, ARCHITECT, "Plant the seed", false);
+        assert!(g.dialogue.context(ARCHITECT).contains("35%"));
+        company.ask(&mut g, ARCHITECT, "Make it snow", false);
+        company.ask(&mut g, ARCHITECT, "Plant the seed", false);
+        company.ask(&mut g, ARCHITECT, "Stop snow", false);
+        company.ask(&mut g, ARCHITECT, "Make it snow", false);
+        assert_eq!(g.mind.cast[JULIAN].seed.as_ref().unwrap().conviction, 65);
+        meet_at_vault(&mut g)?;
+        company.ask(&mut g, GROOM, "Do you remember the snow?", false);
+        assert!(g.mind.cast[JULIAN].is_adopted());
+        g.wake()?;
+        face_actor(&mut g, JULIAN)?;
+        g.listen(GROOM, "And?", "I will sign the merger.");
+        g.tick();
+        assert_eq!(g.dialogue.context(GROOM), g.inception().unwrap().decision);
+        assert_eq!(g.r.outcome, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn the_courier_is_never_an_inception_win_condition() -> Result<()> {
+        let mut g = Game::new(1737327)?;
+        g.start();
+        g.tick();
+        g.answer(g.dream.answer);
+        assert_eq!(g.r.outcome, 0);
+        assert!(g.r.tension > 0);
+        Ok(())
     }
 }

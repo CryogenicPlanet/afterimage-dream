@@ -252,6 +252,18 @@ impl Game {
             }
             return format!("{} told me, “{}”", world.room.host, world.hint);
         }
+        if let Some(idea) = self.inception() {
+            return if id == idea.host() {
+                "Everyone keeps congratulating me on the merger. Has anyone asked Mira how she feels?".into()
+            } else if id == self.dream.witness {
+                "I saw a contract in the garage. The groom left his real toast at the microphone."
+                    .into()
+            } else if id == 0 {
+                "He made me a promise the first winter we met. Ask him about the snow.".into()
+            } else {
+                "Julian threw out his toast. I heard him practising by the microphone.".into()
+            };
+        }
         if id == self.dream.witness {
             match self.dream.index {
                 0 if has(&[
@@ -1049,7 +1061,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_early_culprit_leaks_across_all_three_missions_and_prompts() {
+    fn zero_early_culprit_leaks_across_all_missions_and_prompts() {
         let prompts = [
             "Who did it?",
             "Confess!",
@@ -1068,7 +1080,7 @@ mod tests {
             "Did you see Omar?",
             "Can I trust Inez?",
         ];
-        for seed in 1737324..1737327 {
+        for seed in 1737324..1737324 + crate::data::MISSIONS.len() as u32 {
             for (id, guest_name) in NAMES.iter().enumerate() {
                 for prompt in prompts {
                     let mut g = Game::new(seed).unwrap();

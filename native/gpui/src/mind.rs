@@ -36,12 +36,17 @@ pub struct SeedIdea {
     pub layer_depth: u8,
     pub conviction: u8,
     pub planted_at: f32,
+    // A cracked personal vault substitutes for a second threshold. Free-form
+    // suggestions outside this contract still need the original two dives.
+    in_vault: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
     Echo(i32),
     Shock(i32),
+    Promise,
+    Resonance,
 }
 
 pub struct MentalDefense {
@@ -128,7 +133,28 @@ impl MentalDefense {
             layer_depth: depth,
             conviction: 20,
             planted_at: now,
+            in_vault: false,
         });
+    }
+
+    /// A return by a longer route can strengthen a thought once. It never
+    /// erases the work already done or resets either reinforcement.
+    pub fn plant_in_vault(&mut self, thesis: &str, depth: u8, now: f32) {
+        if let Some(seed) = &mut self.seed {
+            if seed.layer_depth < 2 && depth >= 2 {
+                seed.conviction = (seed.conviction + 5).min(100);
+            }
+            seed.layer_depth = seed.layer_depth.max(depth);
+        } else {
+            self.plant_seed(thesis.into(), depth, now);
+            let seed = self.seed.as_mut().unwrap();
+            seed.in_vault = true;
+            seed.conviction = if depth >= 2 { 40 } else { 35 };
+        }
+    }
+
+    pub fn has_trigger(&self, trigger: Trigger) -> bool {
+        self.triggers.contains(&trigger)
     }
 
     pub fn reinforce_seed(&mut self, delta: u8, trigger: Trigger) {
@@ -143,7 +169,7 @@ impl MentalDefense {
     pub fn is_adopted(&self) -> bool {
         self.seed
             .as_ref()
-            .is_some_and(|s| s.conviction >= 80 && s.layer_depth >= 2)
+            .is_some_and(|s| s.conviction >= 80 && (s.in_vault || s.layer_depth >= 2))
     }
 }
 

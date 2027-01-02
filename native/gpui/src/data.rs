@@ -157,6 +157,7 @@ pub enum Cover {
     Camera,
     Microphone,
     Pair,
+    Vows,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -172,6 +173,8 @@ pub struct Endings {
 #[serde(rename_all = "camelCase")]
 pub struct Mission {
     pub title: String,
+    #[serde(default)]
+    pub inception: Option<InceptionMission>,
     #[serde(default)]
     pub cover: Cover,
     pub question: String,
@@ -194,6 +197,22 @@ pub struct Mission {
     pub program: String,
     pub opportunity: Option<Opportunity>,
     pub confidence: Option<Confidence>,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InceptionMission {
+    pub target: String,
+    pub thesis: String,
+    pub anchor: String,
+    pub decision: String,
+}
+impl InceptionMission {
+    pub fn host(&self) -> usize {
+        NAMES
+            .iter()
+            .position(|&n| n == self.target)
+            .expect("unknown dreamer")
+    }
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -326,6 +345,24 @@ pub static MISSIONS: LazyLock<Vec<Mission>> = LazyLock::new(|| {
     let m: Vec<Mission> =
         serde_json::from_str(include_str!("../../wedding/missions.json")).unwrap();
     for mission in &m {
+        if let Some(idea) = &mission.inception {
+            let confidence = mission
+                .confidence
+                .as_ref()
+                .expect("inception needs an anchor");
+            assert_eq!(idea.host(), role(&confidence.role));
+            assert!(
+                !(2..=5).contains(&idea.host()),
+                "the dreamer cannot be an accusation target"
+            );
+            assert!(mission.memories.is_some() && !mission.clues.is_empty());
+            assert!(
+                !idea.thesis.is_empty() && !idea.anchor.is_empty() && !idea.decision.is_empty()
+            );
+            assert!(mission.endings.won.contains(&idea.decision));
+            assert!(!mission.witness.contains("{who}"));
+            assert!(mission.clues.values().all(|line| !line.contains("{who}")));
+        }
         if let Some(clues) = &mission.memories {
             for host in NAMES {
                 assert!(

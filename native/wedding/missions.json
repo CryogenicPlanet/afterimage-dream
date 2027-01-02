@@ -285,5 +285,93 @@
       ],
       "line": "I saw {who} wire the microphone. There’s another tape in the garage."
     }
+  },
+  {
+    "title": "The Second Thought",
+    "cover": "vows",
+    "inception": {
+      "target": "Julian",
+      "thesis": "Call off the merger and leave the hotel with Mira tonight.",
+      "anchor": "My father missed every first snow with us. I promised Mira I’d never make her wait like that.",
+      "decision": "I’m calling off the merger. Mira, I’m leaving this hotel with you tonight."
+    },
+    "question": "Make Julian call off the merger.",
+    "intro": "Julian signs his father’s merger at midnight. Plant the idea of walking away with Mira tonight. He must believe it was his choice.",
+    "lead": "Ask Julian about his father or check the microphone. F into Julian’s dream. Crack his safe, take the rings and echo his promise. Tab to make it snow. R back to the hotel, then speak to him.",
+    "endings": {
+      "won": "Inception  /  Julian tears the contract in two. “I’m calling off the merger. Mira, I’m leaving this hotel with you tonight.”",
+      "collapsed": "The dream collapsed. His father’s voice drowns yours out. Julian signs.",
+      "timeout": "Midnight. Julian signs the merger. Mira waits outside until the snow stops."
+    },
+    "secret": "{who} brought the contract for my father. He wants my signature before midnight.",
+    "witness": "You saw a courier carry a contract through the garage. You never saw their face. Julian tore up a toast about his father by the microphone.",
+    "witnessIndex": 7,
+    "alignmentClue": "garden",
+    "gardenItem": "print",
+    "clues": {
+      "toast": "Julian rehearsing alone. “Dad missed every first snow. Mira, I promise you…” The recording cuts out.",
+      "kitchen": "A telegram tucked in the service book. “Son, sign by midnight. She’ll learn to wait, like your mother did.”",
+      "suites": "An unsigned merger agreement. In Julian’s hand, “Every winter away. Just like Dad.”",
+      "garden": "Julian and Mira in the first snow. On the back, “When the flakes start, we leave together. Promise?”",
+      "garage": "In the courier’s case, a child’s drawing of Julian and his mother in the snow. His father is a face in a hotel window."
+    },
+    "program": "evening",
+    "opportunity": {
+      "during": "dance",
+      "after": 3,
+      "place": "garage",
+      "from": "photo",
+      "action": "key",
+      "seen": "{who} unlocked the courier’s case. A fountain pen and two copies of the merger agreement."
+    },
+    "confidence": {
+      "role": "Groom",
+      "concerns": "Your father wants the hotel merger signed tonight. You dread becoming the absent husband he was.",
+      "request": "What did your father ask you to sign?",
+      "topics": ["father", "dad", "father's", "dad's", "mother", "merger", "contract", "sign", "signature", "promise", "promised", "vow", "snow", "winter", "waiting", "leave", "leaving", "midnight", "toast"],
+      "line": "My father sent {who} with the contract. I promised Mira I’d be there for the first snow."
+    },
+    "memories": {
+      "Mira": {
+        "first": "At midnight the watch strikes twice. Two guests wait with a pen, {pair}.",
+        "second": "Frost on the watch glass leaves one initial clear, “{initial}”.",
+        "third": "The hands point to {who}, slipping the contract under the bridal suite door."
+      },
+      "Julian": {
+        "first": "Two witnesses to the promise, {pair}. Snow melts on the wedding rings.",
+        "second": "A pen marked “{initial}” lies across the rings. You hear a boy asking when his father will come home.",
+        "third": "The rings roll away from {who} and the contract. A child opens the door to the snow."
+      },
+      "Ada": {
+        "first": "At the edge of the print, {pair} carry a leather case between them.",
+        "second": "A reflection in the clasp shows the courier’s last letters, “{last}”.",
+        "third": "The picture develops. Behind the groom, {who} is uncapping a pen."
+      },
+      "Nico": {
+        "first": "Two names vibrate in the strings, {pair}. One requested the signing march.",
+        "second": "The request is signed with a single letter, “{initial}”.",
+        "third": "A voice comes through the strings. “It’s {who}. Play until he signs.”"
+      },
+      "Tess": {
+        "first": "On two paper wings, {pair}. The paper came from the merger agreement.",
+        "second": "The wing folds back to show the last letters of a signature, “{last}”.",
+        "third": "The butterfly lands on the courier’s hand. It belongs to {who}."
+      },
+      "Leon": {
+        "first": "The king faces two messengers, {pair}. One brings orders from Julian’s father.",
+        "second": "One messenger carries a seal stamped “{initial}”.",
+        "third": "The king topples. A tiny letter falls out. “Bring me his signature, {who}.”"
+      },
+      "Inez": {
+        "first": "The sand draws two names on the program, {pair}. Midnight is reserved for a signing.",
+        "second": "The last grain lands on the courier’s initial, “{initial}”.",
+        "third": "The glass turns over. There is an appointment beneath it for {who} to collect the contract."
+      },
+      "Omar": {
+        "first": "In the rearview mirror, {pair} argue over who gets to carry the case.",
+        "second": "A driver’s manifest ends in “{last}”. The destination is the hotel.",
+        "third": "A door swings open. Out steps {who} with the contract under one arm."
+      }
+    }
   }
 ]
