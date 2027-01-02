@@ -1949,9 +1949,17 @@ impl Hotel {
             "pillar" => self.column(p.x, p.z),
             "wall" => {
                 let size = vec3(3.08, 3.05, 0.32);
-                let paint = Paint::new(0x406658, p.x, p.z, size.x, 34.);
+                let panel = p.house && self.bounds.is_some();
+                let paint = if panel {
+                    TIMBER
+                } else {
+                    Paint::new(0x406658, p.x, p.z, size.x, 34.)
+                };
                 if self.fracture(q, size, paint, Mount::Prop(p)).is_none() {
                     self.block(q + Vec3::Y * (size.y * 0.5), size, paint);
+                    if panel {
+                        self.brass_seam(q);
+                    }
                 }
             }
             "flowers" => self

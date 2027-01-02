@@ -11,6 +11,7 @@ mod curvature;
 mod data;
 mod dialogue;
 mod dragon;
+mod dream_layout;
 mod dynamics;
 mod effects;
 mod environment;

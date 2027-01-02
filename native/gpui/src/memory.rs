@@ -2,6 +2,7 @@
 //! the stack. Each sleeper has one world per run, even on another route.
 use crate::{
     data::{NAMES, xz},
+    dream_layout::{self, DreamLayout},
     environment::Environment,
     game::{Game, Mode},
     geometry::{Batch, Paint},
@@ -12,7 +13,10 @@ use anyhow::{Result, ensure};
 use dream_layers::{Depth, Fixture, Place, Resident, Room, SceneStyle};
 use glam::{Vec2, Vec3, vec3};
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::BTreeMap,
+    sync::{LazyLock, OnceLock},
+};
 
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -35,7 +39,7 @@ pub enum Hall {
     MotorCourt,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Recipe {
     host: String,
@@ -45,8 +49,8 @@ struct Recipe {
     keepsake: String,
     hint: String,
     identity: String,
-    mark: [f32; 2],
-    stops: [[f32; 2]; 4],
+    mark: Option<[f32; 2]>,
+    stops: Option<[[f32; 2]; 4]>,
     props: Vec<Fixture>,
     environment: Environment,
     accent: u32,
@@ -54,6 +58,7 @@ struct Recipe {
     snow: f32,
 }
 pub struct World {
+    pub layout: Option<DreamLayout>,
     pub owner: usize,
     pub room: Room,
     pub hall: Hall,
@@ -62,20 +67,59 @@ pub struct World {
     pub environment: Environment,
     pub snow: f32,
 }
-pub(crate) const WATCHERS: [&str; 2] = ["lookout", "turn"];
-const STOPS: [&str; 4] = ["north", "west", "east", "threshold"];
+pub(crate) const WATCHERS: [&str; 2] = ["west gallery", "east gallery"];
+const PERSONAL_SECONDS: i32 = 270;
+const STOPS: [&str; 4] = ["salon", "west aisle", "east aisle", "foyer"];
 
-pub static WORLDS: LazyLock<Vec<World>> = LazyLock::new(|| {
-    let recipes: Vec<Recipe> =
+static RECIPES: LazyLock<Vec<Recipe>> = LazyLock::new(|| {
+    let mut recipes: Vec<Recipe> =
         serde_json::from_str(include_str!("memories.json")).expect("personal worlds");
-    let mut worlds: Vec<_> = recipes.into_iter().map(World::build).collect();
-    worlds.sort_by_key(|w| w.owner);
-    assert!(worlds.iter().map(|w| w.room.host.as_str()).eq(NAMES));
-    worlds
+    recipes.sort_by_key(|r| slot(&r.host));
+    assert!(recipes.iter().map(|r| r.host.as_str()).eq(NAMES));
+    recipes
 });
 
+#[cfg(test)]
+pub static WORLDS: LazyLock<Vec<&'static World>> = LazyLock::new(|| {
+    (0..NAMES.len())
+        .map(|i| World::for_run(0, i, VaultState::Hidden))
+        .collect()
+});
+
+#[derive(Clone, Copy)]
+enum VaultState {
+    Hidden,
+    Found,
+    Open,
+}
+
 impl World {
-    fn build(recipe: Recipe) -> Self {
+    // Set::room, cast roles and interaction labels are borrowed for 'static.
+    // Intern only plans actually visited. The mutable simulation, edits and
+    // discovery flags remain local to the Game suspended on the dive stack.
+    fn for_run(seed: u32, owner: usize, state: VaultState) -> &'static Self {
+        type Phases = [OnceLock<Box<World>>; 3];
+        static PLANS: LazyLock<Vec<Vec<Phases>>> = LazyLock::new(|| {
+            RECIPES
+                .iter()
+                .map(|r| {
+                    let count = if r.mark.is_some() {
+                        1
+                    } else {
+                        dream_layout::VARIANTS
+                    };
+                    (0..count).map(|_| Phases::default()).collect()
+                })
+                .collect()
+        });
+        let recipe = &RECIPES[owner];
+        let plans = &PLANS[owner];
+        let variant = dream_layout::variant(seed) % plans.len();
+        plans[variant][state as usize]
+            .get_or_init(|| Box::new(Self::build(recipe.clone(), seed, state)))
+    }
+
+    fn build(recipe: Recipe, seed: u32, state: VaultState) -> Self {
         let owner = slot(&recipe.host);
         recipe.environment.validate().expect("personal environment");
         let template = match recipe.hall {
@@ -83,44 +127,55 @@ impl World {
             Hall::Gallery => Some(&SCRIPT.archive),
             _ => None,
         };
-        let mut places: BTreeMap<_, _> = STOPS
-            .into_iter()
-            .zip(recipe.stops)
-            .map(|(id, at)| {
-                (
-                    id.into(),
-                    Place {
-                        at,
-                        label: String::new(),
-                        note: String::new(),
-                    },
-                )
-            })
-            .collect();
-        // Ordinary passers-by take the side aisles. They use the same
-        // warning, investigation and pursuit logic as the hotel crowd.
-        let bounds = template.map_or([-6., -9., 6., 9.], |r| r.bounds);
-        for (id, at) in WATCHERS.into_iter().zip([
-            [bounds[0] + 1.54, bounds[1] + 3.47],
-            [bounds[2] - 1.42, bounds[3] - 3.12],
-        ]) {
+        let layout = template
+            .is_none()
+            .then(|| DreamLayout::generate(seed, recipe.hall, owner));
+        let bounds = template.map_or(dream_layout::BOUNDS, |r| r.bounds);
+        let mut places = BTreeMap::new();
+        let mut add = |id: &str, at, label: &str, note: &str| {
             places.insert(
-                id.into(),
+                id.to_owned(),
                 Place {
                     at,
-                    label: String::new(),
-                    note: String::new(),
+                    label: label.into(),
+                    note: note.into(),
                 },
             );
-        }
-        places.insert(
-            "memory".into(),
-            Place {
-                at: recipe.mark,
-                label: format!("Read the {}", recipe.keepsake),
-                note: String::new(),
-            },
-        );
+        };
+        let mark = if let Some(plan) = &layout {
+            for (id, &at) in STOPS.into_iter().chain(WATCHERS).zip(&plan.stops) {
+                add(id, at, "", "");
+            }
+            for lead in &plan.leads {
+                add(lead.id, lead.at.into(), lead.label, &lead.note);
+            }
+            if let Some(panel) = plan.wall_panel_pos
+                && !matches!(state, VaultState::Open)
+            {
+                add(
+                    "seam",
+                    (panel + Vec2::Y * 0.2).into(),
+                    "Press the loose brass seam",
+                    "",
+                );
+            }
+            plan.vault_pos.to_array()
+        } else {
+            for (id, at) in STOPS
+                .into_iter()
+                .zip(recipe.stops.expect("specialized hall stops"))
+            {
+                add(id, at, "", "");
+            }
+            for (id, at) in WATCHERS.into_iter().zip([
+                [bounds[0] + 1.54, bounds[1] + 3.47],
+                [bounds[2] - 1.42, bounds[3] - 3.12],
+            ]) {
+                add(id, at, "", "");
+            }
+            recipe.mark.expect("specialized hall vault")
+        };
+        add("memory", mark, &format!("Read the {}", recipe.keepsake), "");
         let cast = recipe
             .cast
             .into_iter()
@@ -149,14 +204,25 @@ impl World {
             title: recipe.title,
             host: recipe.host,
             style: template.map_or(SceneStyle::Pavilion, |r| r.style),
-            seconds: 60,
-            objective: format!("Find the {}", recipe.keepsake),
+            seconds: PERSONAL_SECONDS as u32,
+            objective: match state {
+                VaultState::Hidden => {
+                    format!("Search {}’s dream for the hidden vault", NAMES[owner])
+                }
+                VaultState::Found
+                    if layout.as_ref().is_some_and(|l| l.wall_panel_pos.is_some()) =>
+                {
+                    "Open the false panel at the brass seam".into()
+                }
+                VaultState::Found => "Reach the vault and crack the safe with Tab".into(),
+                VaultState::Open => format!("Recover the {}", recipe.keepsake),
+            },
             after: String::new(),
             leave: "Bring the memory back".into(),
             introduction: recipe.hint.clone(),
             missing_front: String::new(),
             missing_back: String::new(),
-            entry: template.map_or([0., 6.7, 0.], |r| r.entry),
+            entry: template.map_or(dream_layout::ENTRY, |r| r.entry),
             bounds,
             places,
             cast,
@@ -165,6 +231,7 @@ impl World {
         room.validate()
             .expect("personal dream has a host and reachable stops");
         Self {
+            layout,
             owner,
             room,
             hall: recipe.hall,
@@ -200,6 +267,29 @@ impl World {
         )
     }
 
+    fn stage(&'static self) -> Set {
+        let mut set = Set::new(Depth::Memory);
+        set.memory = Some(self);
+        set.present = std::array::from_fn(|i| {
+            if let Some(name) = NAMES.get(i) {
+                self.room.resident(name).is_some()
+            } else {
+                i < NAMES.len() + WATCHERS.len()
+            }
+        });
+        set
+    }
+
+    pub fn vault_approach(&self) -> Vec2 {
+        self.layout
+            .as_ref()
+            .map_or_else(|| self.mark() + Vec2::Y * 1.35, |l| l.vault_approach)
+    }
+
+    pub fn panel(&self) -> Option<Vec2> {
+        self.layout.as_ref()?.wall_panel_pos
+    }
+
     pub fn mark(&self) -> Vec2 {
         Vec2::from_array(self.room.places["memory"].at)
     }
@@ -224,6 +314,10 @@ pub struct Dives {
     /// incidental room notes live in that world's own journal.
     findings: Vec<String>,
 }
+fn personal_seconds(tier: crate::mastery::Sedative) -> i32 {
+    PERSONAL_SECONDS + tier.seconds() - crate::mastery::Sedative::Light.seconds()
+}
+
 const ROOT: usize = NAMES.len();
 impl Dives {
     pub fn depth(&self) -> usize {
@@ -233,7 +327,7 @@ impl Dives {
         self.loadout.selected().layers()
     }
     pub fn seconds(&self) -> i32 {
-        self.loadout.selected().seconds()
+        personal_seconds(self.loadout.selected())
     }
     pub fn at_limit(&self) -> &'static str {
         if self.loadout.selected() < self.loadout.unlocked() {
@@ -286,7 +380,7 @@ impl Game {
                     "{} unlocked   ·   {} guest layers   ·   {}s each   ·   Equip with C",
                     now.name(),
                     now.layers(),
-                    now.seconds()
+                    personal_seconds(now)
                 ))
             } else {
                 career
@@ -348,19 +442,11 @@ impl Game {
     pub fn enter_memory(&mut self) -> Result<()> {
         let who = self.talk_target().map_err(anyhow::Error::msg)?;
         self.can_enter_memory(who)?;
-        let world = &WORLDS[who];
+        let world = World::for_run(self.dream.seed, who, VaultState::Hidden);
         let mut incoming = if let Some(g) = self.dives.asleep.remove(&who) {
             g
         } else {
-            let mut set = Set::new(Depth::Memory);
-            set.memory = Some(world);
-            set.present = std::array::from_fn(|i| {
-                if let Some(name) = NAMES.get(i) {
-                    world.room.resident(name).is_some()
-                } else {
-                    i < NAMES.len() + WATCHERS.len()
-                }
-            });
+            let set = world.stage();
             // Independent physics arena. Siblings can be at exactly the same
             // coordinates and still retain their original velocities and handles.
             let mut g = Box::new(Self::load_scene(self.dream.seed, set, None)?);
@@ -496,8 +582,86 @@ impl Game {
     pub fn remembered(&self) -> bool {
         self.set.memory.is_some() && self.opened.contains(self.memory_key())
     }
+    pub fn vault_approach(&self) -> Option<Vec2> {
+        self.set.memory.map(World::vault_approach)
+    }
+
+    pub fn reveal_vault(&mut self, reason: &str) {
+        let Some(world) = self.set.memory else { return };
+        if self.safe_discovered && !self.safe_opened {
+            return;
+        }
+        let state = if self.safe_opened {
+            VaultState::Open
+        } else {
+            VaultState::Found
+        };
+        self.set.memory = Some(World::for_run(self.dream.seed, world.owner, state));
+        if !self.safe_discovered {
+            self.safe_discovered = true;
+            self.record("Vault", reason);
+            self.say(reason, 4.);
+        }
+    }
+
+    pub(crate) fn sees_vault(&self, world: &World, range: f32) -> bool {
+        let p = world.mark();
+        let eye = xz(self.camera.p, self.camera.eye);
+        let safe = xz(p, 1.36);
+        self.camera.p.distance_squared(p) <= range * range
+            && self.nav.line(eye, safe)
+            && self.world.clear_ray(eye, safe)
+            && self.fleet.clear_ray(eye, safe, None)
+    }
+
+    pub(crate) fn vault_passage_open(&self, world: &World) -> bool {
+        world.panel().is_some_and(|p| {
+            // A peephole or a blast on an unrelated wall isn't a passage.
+            self.vault_approach()
+                .is_some_and(|approach| self.nav.straight(approach, p - Vec2::Y * 0.65))
+        })
+    }
+
+    pub(crate) fn spot_vault(&mut self) {
+        if let Some(world) = self.set.memory
+            && !self.safe_discovered
+            && self.mode == Mode::Play
+            && self.sees_vault(world, 4.2)
+            && (world.mark() - self.camera.p)
+                .normalize_or_zero()
+                .dot(-crate::data::heading(self.camera.yaw))
+                > 0.62
+        {
+            self.reveal_vault("A brass dial catches the light. The safe is still locked.");
+        }
+    }
+
     pub fn read_memory(&mut self, world: &World) {
+        // All personal room fixtures share journey's E interaction. Dispatch
+        // scenery first, even on a revisit with an already opened safe.
+        let Some((id, _)) = self.fixture() else {
+            return;
+        };
+        if id == "seam" {
+            if let Some(p) = world.panel() {
+                let cut = format!("fracture({{x:{},y:1.12,z:{}}},1.66)", p.x, p.y);
+                if let Err(err) = self.rule(&cut, 2) {
+                    self.say(err.to_string(), 3.);
+                }
+            }
+            return;
+        }
+        if id != "memory" {
+            let lead = &world.room.places[id];
+            if self.opened.insert(id.into()) {
+                self.notes.push(lead.note.clone());
+                self.record("Lead", &lead.note);
+            }
+            self.say(&lead.note, 6.);
+            return;
+        }
         if self.has_sealed_safe() {
+            self.reveal_vault("The hidden vault.");
             let line = format!(
                 "Sealed inside {}’s subconscious safe. Press Tab to shape the dream and crack it open (blast, melt, lower gravity, or craft a breacher).",
                 world.room.host

@@ -306,6 +306,7 @@ pub struct Game {
     /// True once the layer's subconscious safe or darkroom strongbox has been
     /// cracked open using a dream power (Architect edit, blast, tool, or physics bend).
     pub safe_opened: bool,
+    pub safe_discovered: bool,
     clock_warned: u8,
     pub guess_at: f32,
     pub hits: u32,
@@ -367,6 +368,12 @@ impl Game {
             mood.snow = if depth == Depth::Platform { 0.28 } else { 0. };
             if let Some(world) = set.memory {
                 mood.snow = world.snow;
+                if let Some(panel) = world.panel() {
+                    mood.props.push(Prop {
+                        house: true,
+                        ..Prop::new("wall", panel.x, panel.y)
+                    });
+                }
             }
         }
         let hotel = Hotel::stage(&dream, &mood, &set);
@@ -468,6 +475,7 @@ impl Game {
             dialogue: Default::default(),
             opened: BTreeSet::new(),
             safe_opened: false,
+            safe_discovered: false,
             clock_warned: 0,
             guess_at: 0.,
             hits: 0,
@@ -1031,10 +1039,11 @@ impl Game {
             },
         );
     }
-    /// World-space XZ position of this layer's Inception safe/strongbox, if any.
+    /// Targetable safe, or its position for the sound of an opened lock.
     pub fn safe_position(&self) -> Option<Vec2> {
         if let Some(world) = self.set.memory {
-            return Some(world.mark());
+            // This also feeds the Architect prompt and the local blast target.
+            return (self.safe_opened || self.sees_vault(world, 3.)).then(|| world.mark());
         }
         if self.set.room().is_none() && self.frame.is_none() && self.dream.index == 1 {
             return Some(vec2(23.395, -1.75));
@@ -1044,7 +1053,7 @@ impl Game {
     /// True while a subconscious safe (in a personal dream) or the Level 2
     /// darkroom strongbox is still sealed and waiting for a dream power to crack it.
     pub fn has_sealed_safe(&self) -> bool {
-        !self.safe_opened && self.safe_position().is_some()
+        !self.safe_opened && (self.set.memory.is_some() || self.safe_position().is_some())
     }
     /// Crack the active layer's safe if a genuine dream-shaping edit or tool hit
     /// affects it, alerting nearby subconscious projections.
@@ -1057,18 +1066,26 @@ impl Game {
         if !self.has_sealed_safe() {
             return false;
         }
-        let Some(pos) = self.safe_position() else {
-            return false;
-        };
         let in_memory = self.set.memory.is_some();
-        let near = in_memory
-            || global_bend
-            || self.camera.p.distance(pos) < 8.5
-            || sites.iter().any(|&s| s.distance(pos) < 6.5);
-        if !near {
-            return false;
-        }
+        let pos = if let Some(world) = self.set.memory {
+            if !self.sees_vault(world, 3.) && !self.vault_passage_open(world) {
+                return false;
+            }
+            world.mark()
+        } else {
+            let Some(pos) = self.safe_position() else {
+                return false;
+            };
+            if !global_bend
+                && self.camera.p.distance(pos) >= 8.5
+                && !sites.iter().any(|&s| s.distance(pos) < 6.5)
+            {
+                return false;
+            }
+            pos
+        };
         self.safe_opened = true;
+        self.reveal_vault("The vault is open. Recover the keepsake.");
         let line = if in_memory {
             "The subconscious safe breaks open — the memory inside is exposed."
         } else {
@@ -1642,6 +1659,7 @@ impl Game {
         } else {
             self.move_player();
         }
+        self.spot_vault();
         self.step_traces();
         if self.step_no.is_multiple_of(4) {
             self.remember_faces();

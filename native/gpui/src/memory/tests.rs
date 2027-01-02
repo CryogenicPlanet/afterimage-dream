@@ -18,6 +18,18 @@ fn descend(g: &mut Game, who: usize) {
 }
 fn collect(g: &mut Game) {
     let p = g.set.memory.unwrap().mark();
+    if let Some(panel) = g.set.memory.unwrap().panel()
+        && g.has_sealed_safe()
+    {
+        let approach = g.vault_approach().unwrap();
+        assert!(g.nav.route(g.camera.p, approach).is_some());
+        g.camera.p = approach;
+        g.camera.yaw = bearing(approach - panel);
+        g.camera.pitch = -0.32;
+        assert_eq!(g.fixture().unwrap().0, "seam");
+        assert!(g.use_fixture());
+        assert!(g.safe_opened, "{}", g.speech);
+    }
     let entry = g.camera.p;
     for i in 0..48 {
         let spot = p + heading(std::f32::consts::TAU * i as f32 / 48.) * 1.56;
@@ -51,7 +63,7 @@ fn eight_hosts_have_reachable_clues_and_leave_the_reception_in_place() {
         for (id, name) in NAMES.iter().enumerate() {
             descend(&mut g, id);
             assert!(g.set.present[id], "{name}");
-            assert_eq!(g.r.deadline, 1800);
+            assert_eq!(g.r.deadline, 270 * 30);
             assert_eq!(g.dives.parent(), "the hotel");
             g.advance(0.25);
             assert!(g.set.room().unwrap().cast.len() >= 3);
@@ -132,7 +144,7 @@ fn three_layers_have_independent_times_and_branches() {
     let mut g = game(1, 2);
     g.rule("afterSeconds(1,'w.dark=true')", 0).unwrap();
     descend(&mut g, 0);
-    assert_eq!(g.r.deadline, 3600);
+    assert_eq!(g.r.deadline, 330 * 30);
     g.rule("afterSeconds(2,'w.snow=.82')", 0).unwrap();
     g.advance(0.5);
     let moment = g.step_no;
@@ -181,7 +193,7 @@ fn a_timeout_wakes_one_layer_and_cannot_be_reset_by_reentry() {
     let mut g = game(2, 1);
     descend(&mut g, 6);
     descend(&mut g, 2);
-    assert_eq!(g.r.deadline, 2700);
+    assert_eq!(g.r.deadline, 300 * 30);
     g.r.ticks = g.r.deadline - 1;
     g.mode(Mode::Notes(None));
     g.advance(2.);
@@ -422,4 +434,170 @@ fn inner_dream_exit_names_exact_cause_for_timeout_capture_and_wake() {
     descend(&mut g, 4);
     g.wake().unwrap();
     assert!(g.speech.contains("Woke from Tess’s dream"), "{}", g.speech);
+}
+
+#[test]
+fn every_wing_is_connected_and_every_vault_is_hidden() {
+    for owner in [1, 3, 4, 5, 6, 7] {
+        let mut kinds = std::collections::BTreeSet::new();
+        let mut vaults = std::collections::BTreeSet::new();
+        let mut junctions = std::collections::BTreeSet::new();
+        for seed in 0..64 {
+            let world = World::for_run(seed, owner, VaultState::Hidden);
+            let plan = world.layout.as_ref().unwrap();
+            let repeat = DreamLayout::generate(seed, world.hall, owner);
+            assert_eq!(repeat.walls, plan.walls);
+            assert_eq!(repeat.doors, plan.doors);
+            assert_eq!(repeat.vault_pos, world.mark());
+            assert_eq!(plan.stops.len(), 6);
+            assert_eq!(plan.leads.len(), 3);
+            kinds.insert(plan.concealment as usize);
+            vaults.insert(plan.vault_pos.to_array().map(f32::to_bits));
+            junctions.insert(
+                plan.doors
+                    .iter()
+                    .filter(|d| d.side)
+                    .map(|d| (d.at.x > 0., d.at.y > plan.foyer))
+                    .collect::<Vec<_>>(),
+            );
+            let g = Game::load_scene(seed, world.stage(), None).unwrap();
+            let entry = g.camera.p;
+            let detail = format!("{} seed {seed} {:?}", world.room.host, plan.concealment);
+            assert!(g.nav.clear(entry), "{detail}");
+            // Routes can snap a blocked destination to the nearest cell. Test
+            // the exact stops and both directions against the furnished mesh.
+            let points: Vec<_> = plan
+                .stops
+                .iter()
+                .copied()
+                .map(Vec2::from_array)
+                .chain(plan.leads.iter().map(|l| l.at))
+                .chain([entry, plan.vault_approach])
+                .collect();
+            for &p in &points {
+                assert!(
+                    world.room.contains(p.into()) && g.nav.clear(p) && g.nav.player(p, 0.),
+                    "{detail} blocked {p:?}"
+                );
+                for &from in &points {
+                    assert!(
+                        g.nav.route(from, p).is_some(),
+                        "{detail} unreachable {from:?} -> {p:?}"
+                    );
+                }
+            }
+            assert!(plan.vault_pos.distance(entry) >= 8.);
+            assert!(
+                !g.nav.line(xz(entry, 1.62), xz(plan.vault_pos, 1.36)),
+                "{detail}"
+            );
+            assert!(
+                plan.walls.iter().any(|w| {
+                    let d = if w.side {
+                        glam::vec2(0.32, w.length)
+                    } else {
+                        glam::vec2(w.length, 0.32)
+                    };
+                    crate::navigation::Solid::base(w.at.x, w.at.y, d.x, 3., d.y)
+                        .crosses(xz(entry, 1.62), xz(plan.vault_pos, 1.36))
+                }),
+                "{detail} no architectural occlusion"
+            );
+            let front = plan.vault_pos + Vec2::Y * 1.35;
+            assert!(g.nav.clear(front), "{detail} blocked safe front");
+            assert_eq!(
+                g.nav.route(entry, front).is_none(),
+                plan.wall_panel_pos.is_some(),
+                "{detail}"
+            );
+            for lead in &plan.leads {
+                assert!(!lead.note.contains("{who}"));
+            }
+        }
+        assert_eq!(kinds.len(), 3);
+        assert!(vaults.len() >= 60);
+        assert!(junctions.len() >= 4);
+    }
+}
+
+#[test]
+fn discovery_needs_sight_and_breaching_needs_a_local_edit_or_a_real_passage() {
+    let mut g = game(0, 0);
+    assert_eq!(g.vault_approach(), None);
+    for owner in 0..8 {
+        descend(&mut g, owner);
+        let world = g.set.memory.unwrap();
+        let p = world.mark();
+        assert!(!g.safe_discovered);
+        assert_eq!(g.safe_position(), None);
+        assert!(g.goal().contains("hidden vault"));
+        assert!(
+            !g.nav.line(xz(g.camera.p, 1.62), xz(p, 1.36)),
+            "{} exposed",
+            world.room.host
+        );
+        assert!(g.quick_effect("crack the safe").is_none());
+        g.rule("w.gravity=.45", 0).unwrap();
+        assert!(!g.safe_discovered && g.has_sealed_safe());
+        if let Some(plan) = &world.layout {
+            for lead in &plan.leads {
+                g.camera.p = lead.at + Vec2::Y * 1.1;
+                g.camera.yaw = 0.;
+                g.camera.pitch = -0.38;
+                assert!(g.nav.player(g.camera.p, 0.));
+                assert_eq!(g.fixture().unwrap().0, lead.id);
+                assert!(g.use_fixture());
+                assert!(g.notes.contains(&lead.note));
+                assert!(g.has_sealed_safe() && !g.remembered());
+            }
+        }
+        let approach = g.vault_approach().unwrap();
+        g.camera.p = approach;
+        g.camera.yaw = bearing(approach - p);
+        g.camera.pitch = -0.3;
+        g.advance(0.05);
+        if let Some(panel) = world.panel() {
+            assert!(!g.safe_discovered);
+            g.rule(
+                &format!("fracture({{x:{},y:1.3,z:{}}},0.21)", panel.x, panel.y),
+                1,
+            )
+            .unwrap();
+            assert!(g.has_sealed_safe());
+            assert!(g.use_fixture());
+            assert!(g.vault_passage_open(world), "{}", g.speech);
+            assert!(g.safe_opened && g.safe_discovered);
+        } else {
+            assert!(
+                g.safe_discovered && g.has_sealed_safe(),
+                "{}",
+                world.room.host
+            );
+            assert_eq!(g.safe_position(), Some(p));
+            assert!(g.goal().contains("crack"));
+        }
+        collect(&mut g);
+        assert!(g.remembered());
+        g.wake().unwrap();
+        assert!(!g.safe_discovered);
+    }
+}
+
+#[test]
+fn a_dreamer_can_give_away_the_vault_without_cracking_it() {
+    let mut g = game(0, 0);
+    descend(&mut g, 1);
+    let approach = g.vault_approach().unwrap();
+    assert!(g.go(1, approach, "Checking the gallery", 3.));
+    g.reveal_vault("Julian checks the passage.");
+    assert!(g.safe_discovered && g.has_sealed_safe());
+    assert!(!g.goal().contains("Search"));
+    assert_eq!(g.safe_position(), None);
+    g.rule("timeScale(.5)", 1).unwrap();
+    assert!(g.has_sealed_safe());
+    g.wake().unwrap();
+    descend(&mut g, 1);
+    assert_eq!(g.vault_approach(), Some(approach));
+    assert!(g.safe_discovered && g.has_sealed_safe());
+    collect(&mut g);
 }
