@@ -185,20 +185,26 @@ fn dossier(g: &Game) -> Div {
                 "Tab   Plant a seed, then echo the thought. Only deep ideas take root.",
             ));
         }
-        for (host, thought) in NAMES.iter().zip(&g.mind.cast) {
+        for (host_idx, (host, thought)) in NAMES.iter().zip(&g.mind.cast).enumerate() {
             if let Some(seed) = &thought.seed {
                 let state = if thought.is_adopted() {
                     "their own idea"
-                } else if seed.layer_depth < 2 {
-                    "too shallow"
                 } else if seed.conviction >= 50 {
                     "taking root"
+                } else if seed.layer_depth < 2
+                    && !g.inception().is_some_and(|idea| idea.host() == host_idx)
+                {
+                    "too shallow"
                 } else {
                     "a passing thought"
                 };
                 rows = rows.child(small(format!(
                     "{host}’s seed  ·  {}% conviction  ·  {state}  ·  Layer {} at {:02}:{:02}  ·  “{}”",
-                    seed.conviction, seed.layer_depth, seed.planted_at as u32 /60, seed.planted_at as u32 %60, seed.thesis
+                    seed.conviction,
+                    seed.layer_depth,
+                    seed.planted_at as u32 / 60,
+                    seed.planted_at as u32 % 60,
+                    seed.thesis
                 )));
             }
         }
@@ -262,6 +268,26 @@ pub(super) fn board(g: &Game, selection: Option<usize>, view: [f32; 2], close: D
                 g.dives.parent()
             )),
         )
+    } else if let Some(idea) = g.inception() {
+        let host = idea.host();
+        let thought = &g.mind.cast[host];
+        let prompt = if thought.is_adopted() {
+            format!(
+                "{}’s conviction is set — speak to {} in the reception.",
+                idea.target, idea.target
+            )
+        } else if let Some(seed) = &thought.seed {
+            format!(
+                "{}’s seed is at {}% — dive back in and reinforce it to 80% before waking.",
+                idea.target, seed.conviction
+            )
+        } else {
+            format!(
+                "Enter {}’s dream (F), crack the hidden vault, and plant the seed.",
+                idea.target
+            )
+        };
+        ("Inception dossier".into(), small(prompt))
     } else {
         let answer = if wait > 0. {
             small(format!("You can answer again in {:.0} s.", wait.ceil()))
@@ -273,6 +299,31 @@ pub(super) fn board(g: &Game, selection: Option<usize>, view: [f32; 2], close: D
             small("Choose a guest to answer.")
         };
         ("Case board".into(), answer)
+    };
+    let top_strip = if let Some(idea) = g.inception() {
+        let host = idea.host();
+        let thought = &g.mind.cast[host];
+        let (status, pct) = match &thought.seed {
+            None => ("Unplanted", 0u8),
+            Some(s) if thought.is_adopted() => ("Adopted as own decision", s.conviction),
+            Some(s) if s.conviction >= 50 => ("Taking root", s.conviction),
+            Some(s) => ("Fragile seed", s.conviction),
+        };
+        div()
+            .flex_none()
+            .pt(px(8.))
+            .border_t(px(1.5))
+            .border_color(rgba(0xdec08a88))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(caption(format!(
+                "Target  ·  {}   /   {status} ({pct}%)",
+                idea.target
+            )))
+            .child(serif(format!("“{}”", idea.thesis), 20.).text_color(rgb(CREAM)))
+    } else {
+        strip(g, selection)
     };
     let h = view[1];
     page(
@@ -287,7 +338,7 @@ pub(super) fn board(g: &Game, selection: Option<usize>, view: [f32; 2], close: D
                     .child(caption(heading))
                     .child(title(&g.dream.mission().question, 32.)),
             )
-            .child(strip(g, selection))
+            .child(top_strip)
             .child(
                 div()
                     .id(("evidence", g.scene_id() as usize))
