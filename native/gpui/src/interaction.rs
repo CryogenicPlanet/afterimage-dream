@@ -27,7 +27,10 @@ pub(crate) struct CheckSecret {
 
 impl Game {
     fn secret_spot(&self) -> Option<Vec2> {
-        if self.set.memory.is_some() || self.dream.index == 1 {
+        if self.set.memory.is_some() {
+            return self.vault_approach().or_else(|| self.safe_position());
+        }
+        if self.dream.index == 1 {
             return self.safe_position();
         }
         // With the partition intact the subject checks its ballroom face.
@@ -101,6 +104,12 @@ impl Game {
                 if self.focus() == Some(i) && self.sight_of_player(i) {
                     let before = self.mind.cast[i].stage;
                     self.mind.cast[i].catch_tell();
+                    if self.set.memory.is_some() {
+                        self.reveal_vault(&format!(
+                            "{}’s tell gave away the hidden vault.",
+                            NAMES[i]
+                        ));
+                    }
                     self.evidence(
                         "tell",
                         format!(
@@ -1818,7 +1827,10 @@ impl Game {
         if let Some(replay) = replay {
             result.insert_str(0, replay.prefix);
         }
-        if !self.world.flight.physical && !fell && event != format!("Announcement — {}", self.mood.news) {
+        if !self.world.flight.physical
+            && !fell
+            && event != format!("Announcement — {}", self.mood.news)
+        {
             let now = self.ui_tick();
             self.construction.flux.commit(now, &sites);
             if launches != 0 {
@@ -2227,16 +2239,9 @@ impl Game {
             "light smoke" | "a little smoke" | "slightly smokey" | "slightly smoky" => {
                 ("sky({haze:2.3})", 1)
             }
-            "clear the smoke"
-            | "clear smoke"
-            | "remove the smoke"
-            | "no smoke"
-            | "stop the smoke"
-            | "clear the fog"
-            | "clear fog"
-            | "clear the haze"
-            | "clear haze"
-            | "clear the air" => ("sky({haze:1})", 0),
+            "clear the smoke" | "clear smoke" | "remove the smoke" | "no smoke"
+            | "stop the smoke" | "clear the fog" | "clear fog" | "clear the haze"
+            | "clear haze" | "clear the air" => ("sky({haze:1})", 0),
             "stop rain" | "stop raining" | "stop the rain" | "clear weather"
             | "clear the weather" => ("clearWeather()", 1),
             "make it snow" | "snow" | "snow outside" | "let it snow" => ("w.snow=1", 2),

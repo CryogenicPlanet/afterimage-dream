@@ -816,7 +816,7 @@ mod tests {
         company.ask(&mut g, host, "I saw the kitchen ledger.", false);
         assert_eq!(g.mind.cast[2].stage, RevealStage::Rattled);
         assert!(g.dialogue.check.is_some());
-        assert_eq!(g.people[2].notice.glance, g.safe_position());
+        assert_eq!(g.people[2].notice.glance, g.vault_approach());
         company.ask(
             &mut g,
             Channel::Architect,
@@ -842,6 +842,46 @@ mod tests {
                 .contains("your own decision")
         );
         assert!(g.dialogue.check.is_none());
+    }
+
+    #[test]
+    fn catching_rattled_dreamer_tell_reveals_hidden_procedural_vault() {
+        use crate::proof::face_guest;
+        let mut g = Game::new(1737324).unwrap();
+        g.start();
+        assert!(g.inspect("kitchen"));
+        // Enter Julian's procedural multi-room Chapel dream (host 1).
+        face_guest(&mut g, 1).unwrap();
+        g.enter_memory().unwrap();
+        assert!(!g.safe_discovered);
+        let approach = g.vault_approach().expect("procedural dream vault approach");
+        face_guest(&mut g, 1).unwrap();
+        g.local_reply(1, "The kitchen ledger contradicts that.");
+        assert_eq!(g.mind.cast[1].stage, RevealStage::Rattled);
+        assert_eq!(g.people[1].notice.glance, Some(approach));
+        // Step back so Julian walks all the way to the hidden vault approach, then catch their tell.
+        g.camera.p =
+            glam::Vec2::from_array(g.set.memory.unwrap().room.entry[..2].try_into().unwrap());
+        for _ in 0..900 {
+            g.tick();
+            if g.people[1].pos.distance(approach) < 1.0 {
+                break;
+            }
+        }
+        assert!(
+            g.people[1].pos.distance(approach) < 2.2,
+            "rattled host should walk to vault_approach: pos={:?} approach={:?}",
+            g.people[1].pos,
+            approach
+        );
+        face_guest(&mut g, 1).unwrap();
+        g.tick();
+        assert!(
+            g.safe_discovered,
+            "catching the host's tell reveals the hidden vault (pos={:?}, approach={:?}, opened={:?})",
+            g.people[1].pos, approach, g.opened
+        );
+        assert!(g.opened.contains("tell"));
     }
 
     #[test]
